@@ -1115,6 +1115,28 @@ input[type="text"]:focus, select:focus {
   font: inherit;
   font-size: 13px;
 }
+.clip-dropzone { margin: 0 0 12px; }
+.clip-editor {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 8px;
+}
+.clip-editor audio { width: 100%; }
+.clip-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.clip-row label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.clip-editor input[type="range"] { width: 100%; margin: 0; }
+.clip-halves { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.clip-half {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 13px;
+  display: grid;
+  gap: 2px;
+}
+.clip-half.over { color: #b91c1c; }
 .history-export-size {
   font-size: 12px;
   color: var(--muted);
@@ -1162,6 +1184,51 @@ input[type="text"]:focus, select:focus {
   border: 1px solid #fecaca;
   color: var(--danger);
 }
+.split-card { width: min(560px, 100%); }
+.split-whole, .split-limit, .split-reason { margin: 6px 0; font-size: 13px; line-height: 1.45; }
+.split-whole, .split-limit { color: #475569; }
+.split-reason { color: var(--danger); min-height: 1.2em; }
+.split-modes, .split-row, .split-rate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.split-row input[type="number"] { width: 76px; margin: 0; }
+.split-rate select { width: auto; min-width: 220px; margin: 0; }
+.split-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.split-chips button {
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.split-chips button.on { background: #e6f6f3; border-color: #18a99a; }
+.split-chips button.over { color: var(--danger); border-color: #fecaca; }
+.split-reason.ok { color: #0f766e; }
+.split-preview {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  max-height: 220px;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+}
+.split-preview li {
+  display: grid;
+  grid-template-columns: 4.2em 1fr auto auto;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+.split-preview li.over { color: var(--danger); }
 
 .settings {
   background: var(--card);

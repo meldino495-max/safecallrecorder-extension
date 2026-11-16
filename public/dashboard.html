@@ -603,6 +603,11 @@
 
     <section class="card history-card">
       <h2>录音历史</h2>
+      <div id="clipDropZone" class="google-drive-dropzone clip-dropzone" tabindex="0" role="button" aria-label="拖入音频打开剪辑">
+        <strong>拖入音频，打开剪辑</strong>
+        <p class="hint">会在新标签页打开剪辑。拖出一段可以删除或只保留，也可以拖黄线导出上半和下半。不会写入录音历史。</p>
+        <input type="file" id="clipDropInput" accept="audio/*,video/webm,video/mp4,.mp3,.wav,.m4a,.aac,.webm,.ogg,.opus,.flac" hidden>
+      </div>
       <div class="history-toolbar">
         <button type="button" id="exportHistory" class="btn outline small" disabled>导出备份</button>
         <button type="button" id="importHistory" class="btn outline small">导入备份</button>
@@ -630,6 +635,38 @@
         <button type="button" id="driveFolderSelectCurrent" class="btn secondary small">选择当前文件夹</button>
         <button type="button" id="driveFolderUp" class="btn outline small">上一级</button>
         <button type="button" id="driveFolderCancel" class="btn outline small">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="splitModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="splitTitle">
+    <div class="modal-card split-card">
+      <h3 id="splitTitle">一键拆分</h3>
+      <p id="splitWhole" class="split-whole"></p>
+      <div class="split-modes">
+        <label><input type="radio" name="splitMode" value="count" checked> 分成几份</label>
+        <label><input type="radio" name="splitMode" value="minutes"> 每份大约</label>
+      </div>
+      <div id="splitCountRow" class="split-row">
+        <input id="splitCount" type="number" min="2" max="24" step="1" value="2" aria-label="份数">
+        <span>份</span>
+        <div class="split-chips" id="splitCountChips"></div>
+      </div>
+      <div id="splitMinutesRow" class="split-row hidden">
+        <input id="splitMinutes" type="number" min="1" max="180" step="1" value="15" aria-label="每份分钟">
+        <span>分钟</span>
+        <div class="split-chips" id="splitMinuteChips"></div>
+      </div>
+      <label class="split-rate">
+        音质
+        <select id="splitBitrate" aria-label="拆分音质"></select>
+      </label>
+      <p id="splitLimit" class="split-limit"></p>
+      <ul id="splitPreview" class="split-preview"></ul>
+      <p id="splitReason" class="split-reason"></p>
+      <div class="modal-actions">
+        <button type="button" id="splitCancel" class="btn outline small">取消</button>
+        <button type="button" id="splitGo" class="btn small download">开始下载</button>
       </div>
     </div>
   </div>

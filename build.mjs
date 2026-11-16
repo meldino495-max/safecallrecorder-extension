@@ -42,6 +42,13 @@ await Promise.all([
     target: "chrome116"
   }),
   build({
+    entryPoints: ["src/clip-page.ts"],
+    outfile: join(STAGING, "clip.js"),
+    bundle: true,
+    format: "iife",
+    target: "chrome116"
+  }),
+  build({
     entryPoints: ["src/mp3-worker.ts"],
     outfile: join(STAGING, "mp3-worker.js"),
     bundle: true,

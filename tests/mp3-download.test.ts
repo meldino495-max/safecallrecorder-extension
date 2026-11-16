@@ -6,6 +6,7 @@ import {
   getMp3BlobForSession,
   __downloadTestUtils
 } from "../src/download/mp3-download-service";
+import { saveBlobWithChromeDownloads, waitForChromeDownload } from "../src/download-save";
 import { storage } from "../src/storage-manager";
 import { buildMp3FileName, sanitizeFileBase } from "../src/filename";
 import type { Mp3File, Session } from "../src/types";
@@ -151,6 +152,46 @@ describe("mp3 download service", () => {
       saveAs: false
     });
     expect(String(arg.url)).toMatch(/^blob:/);
+  });
+
+  it("does not resolve a chrome download until that file is complete", async () => {
+    let listener: ((delta: chrome.downloads.DownloadDelta) => void) | undefined;
+    const download = vi.fn(async () => 7);
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      downloads: {
+        download,
+        search: vi.fn(async () => [{ id: 7, state: "in_progress" }]),
+        onChanged: {
+          addListener: (fn: (delta: chrome.downloads.DownloadDelta) => void) => {
+            listener = fn;
+          },
+          removeListener: () => {
+            listener = undefined;
+          }
+        }
+      },
+      runtime: { lastError: undefined }
+    };
+    let settled = false;
+    const pending = saveBlobWithChromeDownloads(new Blob(["part"]), "录音_第1段.mp3").then((result) => {
+      settled = true;
+      return result;
+    });
+    await vi.waitFor(() => expect(listener).toBeTypeOf("function"));
+    expect(settled).toBe(false);
+    listener?.({ id: 7, state: { current: "complete" } });
+    const result = await pending;
+    expect(result.ok).toBe(true);
+  });
+
+  it("reports an interrupted chrome download instead of starting the next file", async () => {
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      downloads: {
+        search: vi.fn(async () => [{ id: 9, state: "interrupted", error: "NETWORK_FAILED" }]),
+        onChanged: { addListener: vi.fn(), removeListener: vi.fn() }
+      }
+    };
+    await expect(waitForChromeDownload(9)).resolves.toBe("文件还没写完就被中断了。");
   });
 
   it("source and dist manifests include downloads permission", () => {

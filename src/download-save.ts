@@ -52,6 +52,68 @@ export type SaveDownloadOptions = {
   requestDirectoryPermission?: boolean;
 };
 
+function downloadInterruptMessage(code: string | undefined): string {
+  switch (code) {
+    case "USER_CANCELED":
+      return "下载被取消。";
+    case "FILE_FAILED":
+    case "FILE_ACCESS_DENIED":
+    case "FILE_NO_SPACE":
+    case "FILE_NAME_TOO_LONG":
+    case "FILE_TOO_LARGE":
+      return "浏览器没能把文件写进下载文件夹。";
+    case "NETWORK_FAILED":
+    case "NETWORK_TIMEOUT":
+    case "SERVER_FAILED":
+      return "文件还没写完就被中断了。";
+    default:
+      return code ? `下载被中断（${code}）。` : "下载被中断。";
+  }
+}
+
+/** Resolve only after this download is on disk, so the next file cannot cancel it. */
+export function waitForChromeDownload(downloadId: number, timeoutMs = 5 * 60 * 1000): Promise<string | null> {
+  const api = chrome?.downloads;
+  if (!api?.onChanged?.addListener || typeof api.search !== "function") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let settled = false;
+    let poll: ReturnType<typeof setInterval> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (error: string | null) => {
+      if (settled) return;
+      settled = true;
+      if (poll !== undefined) clearInterval(poll);
+      if (timer !== undefined) clearTimeout(timer);
+      try {
+        api.onChanged.removeListener(onChanged);
+      } catch {
+        /* ignore */
+      }
+      resolve(error);
+    };
+    const onChanged = (delta: chrome.downloads.DownloadDelta) => {
+      if (delta.id !== downloadId) return;
+      if (delta.state?.current === "complete") finish(null);
+      else if (delta.state?.current === "interrupted") finish(downloadInterruptMessage(delta.error?.current));
+    };
+    const look = () => {
+      void Promise.resolve(api.search({ id: downloadId }))
+        .then((items) => {
+          const item = items?.[0];
+          if (!item) return;
+          if (item.state === "complete") finish(null);
+          else if (item.state === "interrupted") finish(downloadInterruptMessage(item.error));
+        })
+        .catch(() => undefined);
+    };
+    api.onChanged.addListener(onChanged);
+    if (settled) return;
+    poll = setInterval(look, 400);
+    timer = setTimeout(() => finish("下载超时，请再试一次。"), timeoutMs);
+    look();
+  });
+}
+
 export async function saveBlobWithChromeDownloads(
   blob: Blob,
   filename: string,
@@ -66,16 +128,21 @@ export async function saveBlobWithChromeDownloads(
       conflictAction: "uniquify"
     });
     if (typeof downloadId !== "number") {
+      URL.revokeObjectURL(url);
       return { ok: false, error: { code: "DOWNLOAD_NOT_STARTED", message: "浏览器没有返回有效的下载任务" } };
+    }
+    const problem = await waitForChromeDownload(downloadId);
+    URL.revokeObjectURL(url);
+    if (problem) {
+      return { ok: false, error: { code: "DOWNLOAD_INTERRUPTED", message: problem } };
     }
     return { ok: true, filename, method: "chrome.downloads", downloadId };
   } catch (e) {
+    URL.revokeObjectURL(url);
     return {
       ok: false,
       error: { code: "DOWNLOAD_FAILED", message: e instanceof Error ? e.message : String(e) }
     };
-  } finally {
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
 }
 
@@ -99,6 +166,10 @@ export async function saveUrlWithChromeDownloads(
     });
     if (typeof downloadId !== "number") {
       return { ok: false, error: { code: "DOWNLOAD_NOT_STARTED", message: "浏览器没有返回有效的下载任务" } };
+    }
+    const problem = await waitForChromeDownload(downloadId);
+    if (problem) {
+      return { ok: false, error: { code: "DOWNLOAD_INTERRUPTED", message: problem } };
     }
     return { ok: true, filename, method: "chrome.downloads", downloadId };
   } catch (e) {

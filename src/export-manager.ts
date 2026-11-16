@@ -782,6 +782,277 @@ export async function exportSession(sessionId: string) {
   return file;
 }
 
+function sliceAudioBuffer(buffer: AudioBuffer, startSample: number, endSample: number): AudioBuffer | undefined {
+  const start = Math.max(0, Math.floor(startSample));
+  const end = Math.min(buffer.length, Math.ceil(endSample));
+  if (end - start < 8) return undefined;
+  const out = new AudioBuffer({
+    length: end - start,
+    numberOfChannels: buffer.numberOfChannels,
+    sampleRate: buffer.sampleRate
+  });
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    out.copyToChannel(buffer.getChannelData(c).subarray(start, end), c);
+  }
+  return out;
+}
+
+function fadeBufferEdge(buffer: AudioBuffer, edge: "in" | "out", fadeMs = 10): void {
+  const fadeSamples = Math.min(
+    Math.floor(((buffer.sampleRate || 48000) * fadeMs) / 1000),
+    Math.floor(buffer.length / 2)
+  );
+  if (fadeSamples < 2) return;
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    const data = buffer.getChannelData(c);
+    for (let i = 0; i < fadeSamples; i++) {
+      const gain = (i + 1) / fadeSamples;
+      if (edge === "in") data[i]! *= gain;
+      else data[data.length - 1 - i]! *= gain;
+    }
+  }
+}
+
+type HalfEncode = { worker: Mp3WorkerSession | null; started: boolean; durationMs: number };
+
+/**
+ * Decode the recording once and write two MP3s split at splitAtMs.
+ * Does not replace the session's saved MP3.
+ */
+export async function splitSessionToMp3s(
+  sessionId: string,
+  splitAtMs: number,
+  bitrateBps: number,
+  titles: { upper: string; lower: string },
+  onProgress?: (msg: string) => void
+): Promise<{ upper: Blob; lower: Blob }> {
+  const [upper, lower] = await splitSessionToMp3Parts(
+    sessionId,
+    [splitAtMs],
+    bitrateBps,
+    [titles.upper, titles.lower],
+    onProgress
+  );
+  return { upper: upper!, lower: lower! };
+}
+
+/** Decode the recording once and write one MP3 per segment. Cuts are ascending times. */
+export async function splitSessionToMp3Parts(
+  sessionId: string,
+  cutsMs: number[],
+  bitrateBps: number,
+  titles: string[],
+  onProgress?: (msg: string) => void
+): Promise<Blob[]> {
+  if (encodingSessions.has(sessionId)) {
+    throw new Mp3ConversionError("read_session", "BUSY", "该录音正在生成 MP3，请稍候再剪");
+  }
+  encodingSessions.add(sessionId);
+  const sessions = await storage.all<Session>("sessions");
+  const session = sessions.find((s) => s.id === sessionId);
+  if (!session) {
+    encodingSessions.delete(sessionId);
+    throw new Mp3ConversionError("read_session", "NOT_FOUND", "找不到录音记录");
+  }
+
+  const totalDurationMs = session.durationMs || session.safeDurationMs || 0;
+  const cuts = cutsMs
+    .map((cut) => Math.min(Math.max(0, cut), totalDurationMs || cut))
+    .sort((a, b) => a - b);
+  if (titles.length !== cuts.length + 1) {
+    encodingSessions.delete(sessionId);
+    throw new Mp3ConversionError("encode_mp3", "NO_AUDIO", "分段数量不对。");
+  }
+  const bounds = [0, ...cuts, Number.POSITIVE_INFINITY];
+  const targetBitrate = resolveBitrate(bitrateBps);
+  const forceMono = shouldExportMono(targetBitrate);
+  let sampleRate = 48000;
+  let outChannels = 1;
+  let encodeSampleRate = outputSampleRateForMp3(targetBitrate, sampleRate);
+  let rateLocked = false;
+  let cursorMs = 0;
+  const segments: HalfEncode[] = cuts.map(() => ({ worker: null, started: false, durationMs: 0 }));
+  segments.push({ worker: null, started: false, durationMs: 0 });
+  const decoder = new ReusableWebmDecoder();
+
+  const ensureWorker = async (half: HalfEncode, channels: number) => {
+    if (!half.worker) half.worker = createMp3WorkerSession();
+    if (!half.started) {
+      await startMp3WorkerSession(half.worker, encodeSampleRate, channels, targetBitrate);
+      half.started = true;
+    } else if (half.worker.channels !== channels) {
+      throw new Mp3ConversionError("encode_mp3", "CHANNEL_MISMATCH", "录音分段声道不一致，无法切开");
+    }
+  };
+
+  const feedRange = async (half: HalfEncode, buffer: AudioBuffer, rangeStart: number, rangeEnd: number, bufferStart: number, bufferEnd: number) => {
+    const from = Math.max(bufferStart, rangeStart);
+    const to = Math.min(bufferEnd, rangeEnd);
+    if (to - from < 5) return;
+    const rate = buffer.sampleRate || sampleRate;
+    const sliced = sliceAudioBuffer(buffer, ((from - bufferStart) / 1000) * rate, ((to - bufferStart) / 1000) * rate);
+    if (!sliced) return;
+    if (from <= rangeStart + 40) fadeBufferEdge(sliced, "in");
+    if (to >= rangeEnd - 40) fadeBufferEdge(sliced, "out");
+    await ensureWorker(half, outChannels);
+    const fed = await feedMp3WorkerFromBuffer(half.worker!, sliced, forceMono, encodeSampleRate);
+    half.durationMs += fed.durationMs;
+  };
+
+  try {
+    const parts = await partsForSession(sessionId);
+    if (!parts.length) throw new Mp3ConversionError("read_parts", "NO_PARTS", "没有可剪辑的录音");
+    onProgress?.(`正在分成 ${segments.length} 段…`);
+
+    for (let pi = 0; pi < parts.length; pi++) {
+      const chunks = await chunksForPart(parts[pi]!.id);
+      if (!chunks.length) continue;
+      await decodeWebmWindows(decoder, chunks, async (buffer) => {
+        const channels = forceMono || buffer.numberOfChannels < 2 ? 1 : 2;
+        if (!rateLocked) {
+          sampleRate = buffer.sampleRate || sampleRate;
+          outChannels = channels;
+          encodeSampleRate = outputSampleRateForMp3(targetBitrate, sampleRate);
+          rateLocked = true;
+        } else if (channels !== outChannels) {
+          throw new Mp3ConversionError("encode_mp3", "CHANNEL_MISMATCH", "录音分段声道不一致，无法切开");
+        }
+        const bufferStart = cursorMs;
+        const bufferEnd = cursorMs + buffer.duration * 1000;
+        for (let part = 0; part < segments.length; part++) {
+          await feedRange(segments[part]!, buffer, bounds[part]!, bounds[part + 1]!, bufferStart, bufferEnd);
+        }
+        cursorMs = bufferEnd;
+        onProgress?.(`正在剪辑 ${fmtDur(cursorMs)}${totalDurationMs ? ` / ${fmtDur(totalDurationMs)}` : ""}`);
+      });
+    }
+
+    if (segments.some((segment) => !segment.started || !segment.worker)) {
+      throw new Mp3ConversionError("encode_mp3", "NO_AUDIO", "每一段都需要有声音。请把切口往中间挪一点。");
+    }
+    const blobs: Blob[] = [];
+    for (let part = 0; part < segments.length; part++) {
+      const segment = segments[part]!;
+      const encoded = await finishMp3WorkerSession(segment.worker!);
+      segment.worker!.worker.terminate();
+      segment.worker = null;
+      const blob = await finalizeMp3Blob(encoded.blob, { durationMs: segment.durationMs, title: titles[part]! });
+      if (!looksLikeMp3(blob)) throw new Mp3ConversionError("validate_mp3", "INVALID_OUTPUT", "剪出来的 MP3 无效");
+      blobs.push(blob);
+    }
+    onProgress?.(`${blobs.length} 段都已生成`);
+    return blobs;
+  } catch (e) {
+    for (const segment of segments) segment.worker?.worker.terminate();
+    const friendly = userFacingMp3Error(e);
+    const err = e instanceof Mp3ConversionError ? e : new Mp3ConversionError("encode_mp3", "UNKNOWN", friendly);
+    err.message = friendly;
+    throw err;
+  } finally {
+    await decoder.close();
+    encodingSessions.delete(sessionId);
+  }
+}
+
+/** Split an already decoded file at splitAtMs. Does not touch saved recordings. */
+export async function splitDecodedAudioToMp3s(
+  buffer: AudioBuffer,
+  splitAtMs: number,
+  bitrateBps: number,
+  titles: { upper: string; lower: string },
+  onProgress?: (msg: string) => void
+): Promise<{ upper: Blob; lower: Blob }> {
+  const durationMs = buffer.duration * 1000;
+  const splitMs = Math.min(Math.max(0, splitAtMs), durationMs);
+  const targetBitrate = resolveBitrate(bitrateBps);
+  const forceMono = shouldExportMono(targetBitrate);
+  const outChannels = forceMono || buffer.numberOfChannels < 2 ? 1 : 2;
+  const encodeSampleRate = outputSampleRateForMp3(targetBitrate, buffer.sampleRate || 48000);
+  const upper: HalfEncode = { worker: null, started: false, durationMs: 0 };
+  const lower: HalfEncode = { worker: null, started: false, durationMs: 0 };
+
+  const ensureWorker = async (half: HalfEncode) => {
+    if (!half.worker) half.worker = createMp3WorkerSession();
+    if (!half.started) {
+      await startMp3WorkerSession(half.worker, encodeSampleRate, outChannels, targetBitrate);
+      half.started = true;
+    }
+  };
+  const feedRange = async (half: HalfEncode, rangeStart: number, rangeEnd: number) => {
+    const from = Math.max(0, rangeStart);
+    const to = Math.min(durationMs, rangeEnd);
+    if (to - from < 5) return;
+    const rate = buffer.sampleRate || 48000;
+    const sliced = sliceAudioBuffer(buffer, (from / 1000) * rate, (to / 1000) * rate);
+    if (!sliced) return;
+    if (from <= rangeStart + 40) fadeBufferEdge(sliced, "in");
+    if (to >= rangeEnd - 40) fadeBufferEdge(sliced, "out");
+    await ensureWorker(half);
+    const fed = await feedMp3WorkerFromBuffer(half.worker!, sliced, forceMono, encodeSampleRate);
+    half.durationMs += fed.durationMs;
+  };
+
+  try {
+    onProgress?.("正在按停顿剪成两半…");
+    await feedRange(upper, 0, splitMs);
+    await feedRange(lower, splitMs, durationMs);
+    if (!upper.started || !lower.started || !upper.worker || !lower.worker) {
+      throw new Mp3ConversionError("encode_mp3", "NO_AUDIO", "分界两边都需要有声音。请改到旁边的停顿。");
+    }
+    const upperEncoded = await finishMp3WorkerSession(upper.worker);
+    upper.worker.worker.terminate();
+    upper.worker = null;
+    const lowerEncoded = await finishMp3WorkerSession(lower.worker);
+    lower.worker.worker.terminate();
+    lower.worker = null;
+    const upperBlob = await finalizeMp3Blob(upperEncoded.blob, { durationMs: upper.durationMs, title: titles.upper });
+    const lowerBlob = await finalizeMp3Blob(lowerEncoded.blob, { durationMs: lower.durationMs, title: titles.lower });
+    if (!looksLikeMp3(upperBlob) || !looksLikeMp3(lowerBlob)) {
+      throw new Mp3ConversionError("validate_mp3", "INVALID_OUTPUT", "剪出来的 MP3 无效");
+    }
+    onProgress?.("两半都已生成");
+    return { upper: upperBlob, lower: lowerBlob };
+  } catch (e) {
+    upper.worker?.worker.terminate();
+    lower.worker?.worker.terminate();
+    const friendly = userFacingMp3Error(e);
+    const err = e instanceof Mp3ConversionError ? e : new Mp3ConversionError("encode_mp3", "UNKNOWN", friendly);
+    err.message = friendly;
+    throw err;
+  }
+}
+
+/** Encode one decoded buffer to a single MP3. Does not touch saved recordings. */
+export async function encodeDecodedAudioToMp3(
+  buffer: AudioBuffer,
+  bitrateBps: number,
+  title: string,
+  onProgress?: (msg: string) => void
+): Promise<Blob> {
+  const targetBitrate = resolveBitrate(bitrateBps);
+  const forceMono = shouldExportMono(targetBitrate);
+  const encodeSampleRate = outputSampleRateForMp3(targetBitrate, buffer.sampleRate || 48000);
+  const worker = createMp3WorkerSession();
+  try {
+    onProgress?.("正在导出剪辑…");
+    const outChannels = forceMono || buffer.numberOfChannels < 2 ? 1 : 2;
+    await startMp3WorkerSession(worker, encodeSampleRate, outChannels, targetBitrate);
+    const fed = await feedMp3WorkerFromBuffer(worker, buffer, forceMono, encodeSampleRate);
+    const encoded = await finishMp3WorkerSession(worker);
+    worker.worker.terminate();
+    const blob = await finalizeMp3Blob(encoded.blob, { durationMs: fed.durationMs, title });
+    if (!looksLikeMp3(blob)) throw new Mp3ConversionError("validate_mp3", "INVALID_OUTPUT", "导出的 MP3 无效");
+    onProgress?.("剪辑已生成");
+    return blob;
+  } catch (e) {
+    worker.worker.terminate();
+    const friendly = userFacingMp3Error(e);
+    const err = e instanceof Mp3ConversionError ? e : new Mp3ConversionError("encode_mp3", "UNKNOWN", friendly);
+    err.message = friendly;
+    throw err;
+  }
+}
+
 export function isMp3Encoding(sessionId: string) {
   return encodingSessions.has(sessionId);
 }

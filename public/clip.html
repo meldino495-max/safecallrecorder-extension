@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>剪辑</title>
+  <link rel="stylesheet" href="clip.css">
+</head>
+<body>
+  <div class="clip-app">
+    <header class="clip-top">
+      <div>
+        <div id="clipTitle" class="clip-title">正在打开剪辑…</div>
+        <p id="clipHint" class="clip-hint">拖出一段后右键可剪切、复制、粘贴或删除。单击只移动位置，点播放才开始。黄线的位置用来导出上半和下半。左侧可以同时打开多段音频。</p>
+      </div>
+      <div class="clip-top-actions">
+        <label>音质
+          <select id="clipRate" aria-label="导出音质" disabled></select>
+        </label>
+        <button type="button" id="clipExport" class="clip-export" disabled>导出上半和下半</button>
+        <button type="button" id="clipSave" class="clip-text-btn" disabled>导出整段</button>
+      </div>
+    </header>
+    <div class="clip-body">
+      <aside class="clip-files">
+        <div class="clip-files-title">已打开的文件</div>
+        <input id="clipFileSearch" type="search" placeholder="搜索" aria-label="搜索已打开的文件">
+        <div id="clipFileList" class="clip-file-list"></div>
+        <button type="button" id="clipOpenFile" class="clip-text-btn">打开音频</button>
+        <input id="clipOpenInput" type="file" accept="audio/*,video/webm,video/mp4,.mp3,.wav,.m4a,.aac,.webm,.ogg,.opus,.flac" multiple hidden>
+      </aside>
+      <div class="clip-work">
+        <div class="clip-stage" id="clipStage">
+          <div class="clip-plot">
+            <canvas id="clipOverview" class="clip-overview"></canvas>
+            <canvas id="clipWave" class="clip-wave"></canvas>
+            <canvas id="clipScale" class="clip-scale"></canvas>
+            <canvas id="clipRuler" class="clip-ruler"></canvas>
+          </div>
+        </div>
+        <footer class="clip-transport">
+      <button type="button" id="clipPlay" class="clip-transport-btn" disabled>播放</button>
+      <button type="button" id="clipPause" class="clip-transport-btn" disabled>暂停</button>
+      <div id="clipTime" class="clip-lcd">00:00.0 / 00:00.0</div>
+      <label>听音设备
+        <select id="clipDevice" aria-label="听音设备"></select>
+      </label>
+      <button type="button" id="clipPickDevice" class="clip-text-btn">其他输出设备</button>
+      <label class="clip-volume">播放音量
+        <input id="clipVolume" type="range" min="0" max="100" value="100" aria-label="播放音量">
+        <span id="clipVolumeReadout">100</span>
+      </label>
+      <button type="button" id="clipZoomOut" class="clip-text-btn" disabled>缩小</button>
+      <button type="button" id="clipZoomIn" class="clip-text-btn" disabled>放大</button>
+      <button type="button" id="clipZoomAll" class="clip-text-btn" disabled>整段</button>
+      <button type="button" id="clipNormalize" class="clip-text-btn" disabled>音量标准化</button>
+      <button type="button" id="clipDelete" class="clip-text-btn" disabled>删除选区</button>
+      <button type="button" id="clipCrop" class="clip-text-btn" disabled>只保留选区</button>
+      <button type="button" id="clipUndo" class="clip-text-btn" disabled>撤销</button>
+      <button type="button" id="clipCutHere" class="clip-text-btn" disabled>切口放到播放处</button>
+        </footer>
+      </div>
+    </div>
+    <p id="clipStatus" class="clip-status">正在准备波形…</p>
+  </div>
+  <div id="clipMenu" class="clip-menu" hidden>
+    <button type="button" data-act="cut">剪切</button>
+    <button type="button" data-act="copy">复制</button>
+    <button type="button" data-act="paste">粘贴</button>
+    <button type="button" data-act="delete">删除</button>
+    <button type="button" data-act="crop">只保留选区</button>
+  </div>
+  <audio id="clipAudio" preload="auto"></audio>
+  <script src="clip.js"></script>
+</body>
+</html>

@@ -28,7 +28,9 @@ import {
   setSettings
 } from "./extension-storage";
 import { openHelpPage } from "./help-nav";
-import { downloadOriginalRecording } from "./download/original-download-service";
+import { downloadOriginalRecording, prepareOriginalExport } from "./download/original-download-service";
+import { clipPartFileName, clipPartFits, formatSplitMinutes, planCustomSplit, type SplitPlan } from "./clip-split";
+import { splitSessionToMp3Parts } from "./export-manager";
 import {
   buildRecordingName,
   createRecordingNameItem,
@@ -102,6 +104,7 @@ import {
   directoryPickerUnavailableMessage
 } from "./download-directory";
 import { saveDownloadBlob } from "./download-save";
+import { saveClipJob } from "./clip-job";
 import { deviceHint } from "./device-manager";
 import {
   compareSelectedWithBrowser,
@@ -2300,6 +2303,225 @@ function chosenExportBitrate(session: Session): number {
   return exportBitrateChoice.get(session.id) ?? resolveBitrate(session.bitrate || DEFAULT_BITRATE);
 }
 
+async function openClipTab(input: {
+  name: string;
+  mime?: string;
+  bytes?: ArrayBuffer;
+  sessionId?: string;
+  bitrate?: number;
+  durationHintMs?: number;
+}) {
+  const id = crypto.randomUUID();
+  await saveClipJob({
+    id,
+    createdAt: Date.now(),
+    name: input.name,
+    mime: input.mime,
+    bytes: input.bytes,
+    sessionId: input.sessionId,
+    bitrate: input.bitrate,
+    durationHintMs: input.durationHintMs
+  });
+  await chrome.tabs.create({ url: chrome.runtime.getURL(`clip.html?job=${encodeURIComponent(id)}`) });
+}
+
+let splitTarget: Session | null = null;
+let splitBusy = false;
+
+function formatSplitMb(bytes: number): string {
+  const mb = bytes / 1_000_000;
+  if (!(mb > 0)) return "约 0 MB";
+  return `约 ${mb < 0.1 ? mb.toFixed(2) : mb.toFixed(1)} MB`;
+}
+
+function ensureSplitBitrateOptions() {
+  const sel = $<HTMLSelectElement>("splitBitrate");
+  if (sel.options.length > 0) return;
+  for (const preset of BITRATE_PRESETS) sel.append(new Option(preset.label, String(preset.bitrate)));
+}
+
+function splitMode(): "count" | "minutes" {
+  return document.querySelector<HTMLInputElement>('input[name="splitMode"]:checked')?.value === "minutes" ? "minutes" : "count";
+}
+
+function syncSplitModeRows() {
+  const minutes = splitMode() === "minutes";
+  $("splitCountRow").classList.toggle("hidden", minutes);
+  $("splitMinutesRow").classList.toggle("hidden", !minutes);
+}
+
+function currentSplitPlan(): SplitPlan | null {
+  if (!splitTarget) return null;
+  const durationMs = splitTarget.durationMs || splitTarget.safeDurationMs || 0;
+  const bitrate = resolveBitrate(Number($<HTMLSelectElement>("splitBitrate").value) || chosenExportBitrate(splitTarget));
+  if (splitMode() === "minutes") {
+    return planCustomSplit(durationMs, bitrate, { mode: "minutes", minutes: Number($<HTMLInputElement>("splitMinutes").value) });
+  }
+  return planCustomSplit(durationMs, bitrate, { mode: "count", count: Number($<HTMLInputElement>("splitCount").value) });
+}
+
+function fillSplitChips(hostId: string, values: number[], current: number, over: (n: number) => boolean, apply: (n: number) => void) {
+  const host = $(hostId);
+  host.replaceChildren();
+  for (const n of values) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = String(n);
+    if (n === current) button.classList.add("on");
+    if (over(n)) button.classList.add("over");
+    button.onclick = () => apply(n);
+    host.append(button);
+  }
+}
+
+function paintSplitPreview() {
+  const plan = currentSplitPlan();
+  const go = $<HTMLButtonElement>("splitGo");
+  if (!splitTarget || !plan) {
+    go.disabled = true;
+    return;
+  }
+  const capMs = Math.min(plan.maxPartMs, plan.durationMs);
+  const capBytes = plan.durationMs > 0 ? plan.wholeBytes * (capMs / plan.durationMs) : 0;
+  $("splitWhole").textContent = `${exportDisplayNameForSession(splitTarget)} · 整段 ${fmt(plan.durationMs)} · ${formatSplitMb(plan.wholeBytes)}`;
+  $("splitLimit").textContent = `这个音质每段最长约 ${formatSplitMinutes(plan.maxPartMs)} 分钟，${formatSplitMb(capBytes)}。`;
+  const reason = $("splitReason");
+  reason.textContent = plan.ok ? `共 ${plan.parts.length} 段，可以下载。每一段都小于 16MB。` : plan.reason;
+  reason.classList.toggle("ok", plan.ok);
+  const list = $("splitPreview");
+  list.replaceChildren();
+  plan.parts.forEach((part, index) => {
+    const li = document.createElement("li");
+    if (!part.fits) li.classList.add("over");
+    for (const text of [`第${index + 1}段`, `${fmt(part.startMs)}–${fmt(part.endMs)}`, fmt(part.endMs - part.startMs), formatSplitMb(part.bytes)]) {
+      const span = document.createElement("span");
+      span.textContent = text;
+      li.append(span);
+    }
+    list.append(li);
+  });
+  const durationMs = plan.durationMs;
+  const bitrate = plan.bitrate;
+  const countNow = Math.round(Number($<HTMLInputElement>("splitCount").value));
+  fillSplitChips("splitCountChips", [2, 3, 4, 5, 6], countNow, (count) => !planCustomSplit(durationMs, bitrate, { mode: "count", count }).ok, (count) => {
+    $<HTMLInputElement>("splitCount").value = String(count);
+    paintSplitPreview();
+  });
+  const minutesNow = Math.round(Number($<HTMLInputElement>("splitMinutes").value));
+  fillSplitChips("splitMinuteChips", [10, 15, 20, 30, 45, 60], minutesNow, (minutes) => !planCustomSplit(durationMs, bitrate, { mode: "minutes", minutes }).ok, (minutes) => {
+    $<HTMLInputElement>("splitMinutes").value = String(minutes);
+    paintSplitPreview();
+  });
+  go.disabled = splitBusy || !plan.ok;
+}
+
+function closeSplitModal() {
+  if (splitBusy) return;
+  $("splitModal").classList.add("hidden");
+  splitTarget = null;
+}
+
+function openSplitDialog(session: Session) {
+  if (splitBusy) return;
+  const durationMs = session.durationMs || session.safeDurationMs || 0;
+  if (durationMs < 2000) {
+    setStatus("录音太短，不用拆。");
+    return;
+  }
+  splitTarget = session;
+  ensureSplitBitrateOptions();
+  $<HTMLSelectElement>("splitBitrate").value = String(chosenExportBitrate(session));
+  syncSplitModeRows();
+  paintSplitPreview();
+  $("splitModal").classList.remove("hidden");
+}
+
+function bindSplitModal() {
+  const modal = $("splitModal");
+  if (!modal) return;
+  $("splitCancel").onclick = () => closeSplitModal();
+  modal.addEventListener("click", (event) => {
+    if (event.target === modal) closeSplitModal();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !modal.classList.contains("hidden")) closeSplitModal();
+  });
+  $<HTMLInputElement>("splitCount").addEventListener("input", () => paintSplitPreview());
+  $<HTMLInputElement>("splitMinutes").addEventListener("input", () => paintSplitPreview());
+  $<HTMLSelectElement>("splitBitrate").addEventListener("change", () => {
+    if (splitTarget) exportBitrateChoice.set(splitTarget.id, resolveBitrate(Number($<HTMLSelectElement>("splitBitrate").value)));
+    paintSplitPreview();
+  });
+  for (const input of document.querySelectorAll<HTMLInputElement>('input[name="splitMode"]')) {
+    input.addEventListener("change", () => {
+      syncSplitModeRows();
+      paintSplitPreview();
+    });
+  }
+  $<HTMLButtonElement>("splitGo").onclick = () => void runSplitFromModal();
+}
+
+async function runSplitFromModal() {
+  const session = splitTarget;
+  const plan = currentSplitPlan();
+  if (!session || !plan || splitBusy) return;
+  if (!plan.ok) {
+    setStatus(plan.reason);
+    return;
+  }
+  const button = $<HTMLButtonElement>("splitGo");
+  const cancel = $<HTMLButtonElement>("splitCancel");
+  const partNames = plan.parts.map((_, index) => `第${index + 1}段`);
+  const filenames = partNames.map((part) => clipPartFileName(exportDisplayNameForSession(session), part));
+  splitBusy = true;
+  button.disabled = true;
+  cancel.disabled = true;
+  button.textContent = "正在拆…";
+  try {
+    const blobs = await splitSessionToMp3Parts(session.id, plan.cuts, plan.bitrate, filenames, (msg) => setStatus(msg, { scroll: false }));
+    if (blobs.some((blob) => !clipPartFits(blob.size))) {
+      setStatus("剪完后有一段达到 16MB，没有保存。请把音质调低，或把每段改短。");
+      return;
+    }
+    for (let i = 0; i < blobs.length; i++) {
+      setStatus(`正在保存${partNames[i]}…`, { scroll: false });
+      const saved = await saveDownloadBlob(blobs[i]!, filenames[i]!);
+      if (!saved.ok) {
+        const rest = i + 1 < blobs.length ? "后面的段落还没保存。" : "";
+        setStatus(`${partNames[i]}没有保存。${saved.error.message}${rest}`);
+        return;
+      }
+    }
+    const last = filenames[filenames.length - 1];
+    setStatus(filenames.length === 1 ? `已下载 ${filenames[0]}` : `已下载 ${filenames.length} 个文件，从${filenames[0]}到${last}。`);
+    splitBusy = false;
+    cancel.disabled = false;
+    closeSplitModal();
+  } catch (e) {
+    setStatus(e instanceof Error ? e.message : "拆开失败");
+  } finally {
+    splitBusy = false;
+    cancel.disabled = false;
+    button.textContent = "开始下载";
+    if (splitTarget) paintSplitPreview();
+  }
+}
+
+async function openDroppedClip(file: File) {
+  if (!isLocalRecordingFile(file)) {
+    setStatus("请拖入音频文件，支持 MP3、WAV、M4A、WebM、OGG、FLAC。");
+    return;
+  }
+  setStatus(`正在打开「${file.name}」…`, { scroll: false });
+  try {
+    const bytes = await file.arrayBuffer();
+    await openClipTab({ name: file.name, mime: file.type || "application/octet-stream", bytes });
+    setStatus(`已在新标签页打开「${file.name}」。点波形即可从那里播放。`, { scroll: false });
+  } catch (e) {
+    setStatus(e instanceof Error ? e.message : "打不开剪辑页。");
+  }
+}
+
 function renderHistory(sessions: Session[], activeIds: string[], force = false) {
   const host = $("history");
   if (!force && isHistoryExportSelectOpen()) return;
@@ -2581,6 +2803,22 @@ function renderHistory(sessions: Session[], activeIds: string[], force = false) 
     }
 
     if (originalOk && !mp3Busy) {
+      add("剪辑", "outline", () => {
+        const durationMs = s.durationMs || s.safeDurationMs || 0;
+        if (durationMs < 2000) {
+          setStatus("录音太短，不用剪辑。");
+          return;
+        }
+        void openClipTab({
+          name: exportDisplayNameForSession(s),
+          sessionId: s.id,
+          bitrate: chosenExportBitrate(s),
+          durationHintMs: durationMs
+        })
+          .then(() => setStatus("已在新标签页打开剪辑。点波形即可从那里播放。", { scroll: false }))
+          .catch((e) => setStatus(e instanceof Error ? e.message : "打不开剪辑页。"));
+      });
+      add("一键拆分", "outline", () => openSplitDialog(s));
       const exportRow = document.createElement("div");
       exportRow.className = "history-export";
       const label = document.createElement("label");
@@ -4743,34 +4981,49 @@ function bindGoogleDriveDropZone() {
   });
 }
 bindGoogleDriveDropZone();
+
+function bindClipDropZone() {
+  const zone = $("clipDropZone");
+  const input = $<HTMLInputElement>("clipDropInput");
+  if (!zone || !input) return;
+  const openPicker = () => input.click();
+  input.addEventListener("click", (event) => event.stopPropagation());
+  zone.addEventListener("click", (event) => {
+    if (event.target === input) return;
+    openPicker();
+  });
+  zone.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    openPicker();
+  });
+  input.addEventListener("change", () => {
+    const file = input.files?.[0];
+    input.value = "";
+    if (file) void openDroppedClip(file);
+  });
+  zone.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    zone.classList.add("dragover");
+  });
+  zone.addEventListener("dragleave", (event) => {
+    if (event.relatedTarget instanceof Node && zone.contains(event.relatedTarget)) return;
+    zone.classList.remove("dragover");
+  });
+  zone.addEventListener("drop", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    zone.classList.remove("dragover");
+    const file = event.dataTransfer?.files?.[0];
+    if (file) void openDroppedClip(file);
+  });
+}
+bindClipDropZone();
+bindSplitModal();
 $("googleDriveCopyExtensionId").onclick = () => void copyGoogleDriveExtensionId();
 $("googleDriveCopyRedirectUri").onclick = () => void copyGoogleDriveRedirectUri();
 $("googleDriveOpenExtensionsPage").onclick = () => openExtensionsManagementPage();
 onDriveUploadEvent(handleDriveUploadEvent);
-
-const EXTENSION_INSTALL_HINT_ID = "extensionInstallHint";
-
-async function syncExtensionInstallHint() {
-  try {
-    const res = await fetch(chrome.runtime.getURL(".local-install-marker"));
-    if (res.ok) {
-      document.getElementById(EXTENSION_INSTALL_HINT_ID)?.remove();
-      return;
-    }
-  } catch {
-    /* ignore */
-  }
-  if (document.getElementById(EXTENSION_INSTALL_HINT_ID)) return;
-  const banner = document.createElement("div");
-  banner.id = EXTENSION_INSTALL_HINT_ID;
-  banner.className = "onboarding-card hint warning";
-  banner.innerHTML =
-    "<h2>扩展可能未安装到固定目录</h2>" +
-    "<p>若从项目 <code>dist</code> 加载，关闭浏览器或重新 build 后扩展会从列表消失，需要重新「加载已解压的扩展程序」。</p>" +
-    "<p><strong>推荐：</strong>在项目目录运行 <code>npm run install:local</code>，在扩展页<strong>只加载一次</strong> " +
-    "<code>%LOCALAPPDATA%\\SafeCallRecorder\\extension</code>，以后更新只点「刷新 ↻」，不要重新加载。</p>";
-  document.querySelector(".page")?.insertBefore(banner, document.querySelector(".page")?.children[1] ?? null);
-}
 
 function showEnvFatal(message: string) {
   const banner = document.createElement("div");
@@ -4801,7 +5054,6 @@ void (async () => {
   await ask(MessageType.SubscribeLevels).catch(() => undefined);
   await refresh();
   syncOnboardingCard();
-  void syncExtensionInstallHint();
   syncAutoStartSettingsUi();
   syncRecordingNameProfilesUi();
   await refreshGoogleDriveConnectionStatus();
