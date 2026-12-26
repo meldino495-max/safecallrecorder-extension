@@ -106,7 +106,11 @@ describe("help system", () => {
   });
 
   it("exports help content version", () => {
-    expect(HELP_CONTENT_VERSION).toBe("1.4.68");
+    const manifest = JSON.parse(readFileSync(new URL("../public/manifest.json", import.meta.url), "utf8"));
+    expect(HELP_CONTENT_VERSION).toBe(manifest.version);
+    const html = readFileSync(new URL("../public/help.html", import.meta.url), "utf8");
+    expect(html).toContain(`href="security-audit.pdf" download="SafeCallRecorder-安全审核记录-v${manifest.version}.pdf"`);
+    expect(readFileSync(new URL("../public/security-audit.pdf", import.meta.url)).subarray(0, 5).toString()).toBe("%PDF-");
   });
 
   it("manifest includes Drive API host permission only for googleapis", () => {

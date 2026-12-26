@@ -14,6 +14,7 @@ import {
   reconcileSessionMp3Status
 } from "./download/mp3-download-service";
 import { MessageType, requestId, type Request } from "./messages";
+import { isTrustedExtensionSender } from "./ipc-guard";
 import { LocalMediaPlaybackMonitor } from "./local-media-playback-monitor";
 import { captureAudioConstraints } from "./device-manager";
 import { shouldExportMono } from "./mp3-params";
@@ -3591,7 +3592,7 @@ async function tryRestoreGoogleAuthSession(
     await refreshGoogleDriveConnectionStatus();
     return true;
   } catch (e) {
-    console.warn("[GoogleDriveImport] auth restore failed", e);
+    console.warn("[GoogleDriveImport] auth restore failed");
     return false;
   }
 }
@@ -4442,7 +4443,7 @@ async function runGoogleDriveConnectClick(mode: ConnectGoogleAccountMode) {
   } catch (e) {
     const raw = e instanceof Error ? e.message : String(e);
     setStatus(friendlyGoogleConnectError(raw));
-    console.warn("[GoogleDriveConnect]", mode, raw, e);
+    console.warn("[GoogleDriveConnect] connection failed", mode);
   }
 }
 $("googleDriveConnect").onclick = () => {
@@ -4831,7 +4832,8 @@ $<HTMLInputElement>("importHistoryFile").onchange = async (ev) => {
 };
 
 
-chrome.runtime.onMessage.addListener((msg: AudioLevelUpdate | Request) => {
+chrome.runtime.onMessage.addListener((msg: AudioLevelUpdate | Request, sender) => {
+  if (!isTrustedExtensionSender(sender) || !msg || typeof msg !== "object") return;
   if (msg && "type" in msg && msg.type === MessageType.RequestAutoStart) {
     const payload = (msg as Request).payload || {};
     void tryAutoStartRecording("local_media", {

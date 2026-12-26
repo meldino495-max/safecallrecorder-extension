@@ -114,7 +114,7 @@ export async function uploadSessionMp3ToDrive(
         driveMp3Error: message
       });
       postDriveUploadEvent({ type: "failed", sessionId, message });
-      console.error("[GoogleDrive]", { stage: "mp3_upload_failed", sessionId, trigger, message });
+      console.error("[GoogleDrive]", { stage: "mp3_upload_failed", trigger });
       return { ok: false, error: { code: "UPLOAD_FAILED", message } };
     }
   })().finally(() => uploadLocks.delete(sessionId));

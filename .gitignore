@@ -4,6 +4,13 @@ dist/
 .install-path.txt
 .env
 .env.*
+!.env.example
+*.p12
+*.pfx
+*.key
+*.pem
+client_secret*.json
+/b.mp3
 *.log
 .DS_Store
 Thumbs.db
