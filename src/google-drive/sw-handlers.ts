@@ -15,7 +15,7 @@ import {
   createDriveFolder,
   DRIVE_ROOT_LABEL,
   ensureDefaultDriveFolder,
-  listDriveFolders,
+  listDriveFolders, writableFolder,
   resolveDriveFolderPath
 } from "./drive-api";
 import { uploadSessionMp3ToDrive } from "./upload-service";
@@ -109,14 +109,15 @@ export async function handleGoogleDriveMessage(
 
   if (type === "GOOGLE_DRIVE_LIST_FOLDERS") {
     const parentId = typeof payload.parentId === "string" ? payload.parentId : undefined;
-    const folders = await listDriveFolders(parentId);
+    const folders = await listDriveFolders(parentId, String(payload.search || ""));
     const email = await ensureGoogleAccountEmailSaved().catch(() => undefined);
     return { folders, email };
   }
 
   if (type === "GOOGLE_DRIVE_SET_FOLDER") {
     const folderId = String(payload.folderId || "");
-    const folderName = String(payload.folderName || "");
+    const folder = await writableFolder(folderId);
+    const folderName = String(payload.folderName || folder.name);
     if (!folderId) throw new Error("未选择文件夹");
     await saveSettings({ googleDriveFolderId: folderId, googleDriveFolderName: folderName });
     const email = await ensureGoogleAccountEmailSaved().catch(() => undefined);

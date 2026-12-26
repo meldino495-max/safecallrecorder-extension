@@ -46,16 +46,16 @@
       <p class="hint warning settings-backup-hint">勾选后导出的 JSON 含客户端密钥与 OAuth 令牌，等同保险箱钥匙；请勿分享或上传公开位置。若曾泄露，请到 Google Cloud 轮换密钥。</p>
       <label class="row">停止录音后的下载方式
         <select id="stopDownloadMode">
-          <option value="original_then_mp3">立即下载原始录音，并在后台生成整合 MP3（推荐）</option>
+          <option value="original_then_mp3">同时下载原始录音和 MP3（推荐）</option>
           <option value="original_only">只下载原始录音</option>
-          <option value="mp3_only">等待整合 MP3 生成后只下载 MP3</option>
-          <option value="cloud_only">只上传整合 MP3 到 Google 云端（不保存到本机）</option>
+          <option value="mp3_only">停止后立即下载 MP3</option>
+          <option value="cloud_only">停止后立即上传 MP3 到 Google 云端（不保存到本机）</option>
         </select>
       </label>
-      <p class="hint" id="stopDownloadModeHint">最安全。停止后马上取得录音，MP3完成后再自动下载。</p>
+      <p class="hint" id="stopDownloadModeHint">最安全。停止后马上下载原始录音，录音时已同步生成的 MP3 也会立即下载。</p>
       <label class="row"><span>停止后立即下载原始录音</span><input type="checkbox" id="autoDownloadOriginal" checked></label>
-      <label class="row"><span>MP3生成成功后自动下载</span><input type="checkbox" id="autoDownload" checked></label>
-      <label class="row"><span>MP3成功后保留原始下载文件</span><input type="checkbox" id="keepOriginalAfterMp3" checked></label>
+      <label class="row"><span>停止后自动下载 MP3</span><input type="checkbox" id="autoDownload" checked></label>
+      <label class="row"><span>下载 MP3 后保留原始下载文件</span><input type="checkbox" id="keepOriginalAfterMp3" checked></label>
       <label class="row">默认比特率
         <select id="defaultBitrate"></select>
       </label>
@@ -622,6 +622,11 @@
   <div id="driveFolderModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="driveFolderTitle">
     <div class="modal-card drive-folder-modal">
       <h3 id="driveFolderTitle">选择 Google Drive 文件夹</h3>
+      <p id="driveAccountHint" class="hint"></p>
+      <form class="drive-folder-create-row" id="driveSearchForm">
+        <input id="driveSearch" type="search" placeholder="输入文件夹名称开头或粘贴 Google Drive 文件夹链接" aria-label="搜索云端文件夹">
+        <button class="btn secondary small" type="submit">查找</button>
+      </form>
       <p id="driveFolderPath" class="hint">我的云端硬盘</p>
       <div id="driveFolderList" class="drive-folder-list"></div>
       <label class="drive-folder-create">
@@ -641,32 +646,19 @@
 
   <div id="splitModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="splitTitle">
     <div class="modal-card split-card">
-      <h3 id="splitTitle">一键拆分</h3>
+      <h3 id="splitTitle">自动拆分</h3>
       <p id="splitWhole" class="split-whole"></p>
-      <div class="split-modes">
-        <label><input type="radio" name="splitMode" value="count" checked> 分成几份</label>
-        <label><input type="radio" name="splitMode" value="minutes"> 每份大约</label>
-      </div>
-      <div id="splitCountRow" class="split-row">
+      <div id="splitCountList" class="split-count-list"></div>
+      <label class="split-row">
+        其他份数
         <input id="splitCount" type="number" min="2" max="24" step="1" value="2" aria-label="份数">
-        <span>份</span>
-        <div class="split-chips" id="splitCountChips"></div>
-      </div>
-      <div id="splitMinutesRow" class="split-row hidden">
-        <input id="splitMinutes" type="number" min="1" max="180" step="1" value="15" aria-label="每份分钟">
-        <span>分钟</span>
-        <div class="split-chips" id="splitMinuteChips"></div>
-      </div>
-      <label class="split-rate">
-        音质
-        <select id="splitBitrate" aria-label="拆分音质"></select>
       </label>
-      <p id="splitLimit" class="split-limit"></p>
+      <p id="splitSummary" class="split-summary"></p>
       <ul id="splitPreview" class="split-preview"></ul>
       <p id="splitReason" class="split-reason"></p>
       <div class="modal-actions">
         <button type="button" id="splitCancel" class="btn outline small">取消</button>
-        <button type="button" id="splitGo" class="btn small download">开始下载</button>
+        <button type="button" id="splitGo" class="btn small download">按这个份数下载</button>
       </div>
     </div>
   </div>

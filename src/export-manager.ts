@@ -9,6 +9,7 @@ import {
 } from "./download/original-download-service";
 import { mixToMono, outputSampleRateForMp3, resamplePcm, shouldExportMono, toMp3Kbps } from "./mp3-params";
 import { finalizeMp3Blob } from "./mp3-metadata";
+import { liveMp3Covers, type LiveMp3Result } from "./live-mp3";
 import { resolveExportNameForSession } from "./session-display-name";
 import { getSettings } from "./extension-storage";
 import { maybeAutoUploadMp3AfterEncode, uploadSessionMp3ToDrive } from "./google-drive/upload-service";
@@ -457,6 +458,74 @@ function looksLikeMp3(blob: Blob): boolean {
   return blob.size > 64 && (blob.type === "audio/mpeg" || blob.type === "audio/mp3" || !blob.type);
 }
 
+/** Replace the session's MP3 with this one and mark the history row done. */
+async function storeSessionMp3(session: Session, blob: Blob, bitrate: number, exportTitle: string): Promise<Mp3File> {
+  session.bitrate = bitrate;
+  const fileName = await uniqueFileName(exportTitle);
+  const file: Mp3File = {
+    id: id(),
+    sessionId: session.id,
+    fileName,
+    mimeType: "audio/mpeg",
+    size: blob.size,
+    createdAt: Date.now(),
+    blob
+  };
+  // Drop older encodes for this session. Otherwise download keeps returning the first
+  // (higher-bitrate) MP3, and each re-export only adds another copy in storage.
+  await storage.deleteMp3ForSession(session.id);
+  await storage.saveMp3(file);
+  const persisted = await verifyMp3Persisted(session.id);
+  if (!persisted) {
+    throw new Mp3ConversionError("save_mp3", "PERSIST_FAILED", "MP3 已生成但未能写入本地存储");
+  }
+  session.hasMp3 = true;
+  session.mp3FileName = fileName;
+  session.fileSize = blob.size;
+  session.mp3MimeType = "audio/mpeg";
+  session.mp3Error = undefined;
+  session.mp3Status = "completed";
+  session.mp3Progress = 100;
+  session.mp3ProgressLabel = "MP3已完成";
+  session.historyStatus = "completed";
+  if (session.recordingStatus !== "interrupted") {
+    session.recordingStatus = "completed";
+    session.status = "completed";
+  }
+  session.durationMs = session.endedAt ? session.endedAt - session.startedAt : session.safeDurationMs;
+  await storage.saveSession(session);
+  return file;
+}
+
+/**
+ * Save the MP3 that was encoded while recording. False means it is missing audio
+ * or could not be stored, and the caller should run the full conversion instead.
+ */
+export async function saveLiveMp3(sessionId: string, live: LiveMp3Result): Promise<boolean> {
+  if (!liveMp3Covers(live)) {
+    console.warn("[MP3] live encode incomplete, falling back", {
+      sessionId,
+      durationMs: Math.round(live.durationMs),
+      activeMs: Math.round(live.activeMs)
+    });
+    return false;
+  }
+  const session = await storage.getSession(sessionId);
+  if (!session) return false;
+  try {
+    const settings = await getSettings();
+    const exportTitle = resolveExportNameForSession(session, settings);
+    const blob = await finalizeMp3Blob(live.blob, { durationMs: live.durationMs, title: exportTitle });
+    if (!looksLikeMp3(blob)) return false;
+    await storeSessionMp3(session, blob, live.bitrate, exportTitle);
+    console.info("[MP3] saved live encode", { sessionId, mp3Bytes: blob.size, durationMs: Math.round(live.durationMs) });
+    return true;
+  } catch (e) {
+    console.error("[MP3] live encode could not be saved", e);
+    return false;
+  }
+}
+
 /**
  * Background MP3 conversion. Does not change recordingStatus.
  * On failure, keeps recording completed + original available.
@@ -620,44 +689,10 @@ export async function convertSessionToMp3(
     }
 
     stage = "save_mp3";
-    session.bitrate = targetBitrate;
     logBase.requestedBitrate = targetBitrate;
     logBase.encodeSampleRate = encodeSampleRate;
     logBase.mp3Bytes = blob.size;
-    const fileName = await uniqueFileName(exportTitle);
-    const file: Mp3File = {
-      id: id(),
-      sessionId,
-      fileName,
-      mimeType: "audio/mpeg",
-      size: blob.size,
-      createdAt: Date.now(),
-      blob
-    };
-    // Drop older encodes for this session. Otherwise download keeps returning the first
-    // (higher-bitrate) MP3, and each re-export only adds another copy in storage.
-    await storage.deleteMp3ForSession(sessionId);
-    await storage.saveMp3(file);
-    const persisted = await verifyMp3Persisted(sessionId);
-    if (!persisted) {
-      throw new Mp3ConversionError("save_mp3", "PERSIST_FAILED", "MP3 已生成但未能写入本地存储");
-    }
-    session.hasMp3 = true;
-    session.mp3FileName = fileName;
-    session.fileSize = blob.size;
-    session.mp3MimeType = "audio/mpeg";
-    session.mp3Error = undefined;
-    session.mp3Status = "completed";
-    session.mp3Progress = 100;
-    session.mp3ProgressLabel = "MP3已完成";
-    session.historyStatus = "completed";
-    // Keep recordingStatus completed
-    if (session.recordingStatus !== "interrupted") {
-      session.recordingStatus = "completed";
-      session.status = "completed";
-    }
-    session.durationMs = session.endedAt ? session.endedAt - session.startedAt : session.safeDurationMs;
-    await storage.saveSession(session);
+    const file = await storeSessionMp3(session, blob, targetBitrate, exportTitle);
     stage = "done";
     onProgress?.("MP3 已生成");
     console.info("[MP3] success", { ...logBase, mp3Bytes: blob.size });
@@ -725,33 +760,63 @@ export function queueMp3GenerationInBackground(
         overrideBitrate: options?.overrideBitrate,
         exportDisplayName: resolvedExportName
       });
-      try {
-        if (options?.uploadToCloud === true) {
-          await uploadSessionMp3ToDrive(sessionId, "auto", {
-            filenameOverride: resolvedExportName
-          });
-        } else {
-          await maybeAutoUploadMp3AfterEncode(sessionId, {
-            filenameOverride: resolvedExportName,
-            force: false
-          });
-        }
-      } catch (e) {
-        console.error("[google drive auto]", e);
-      }
-      const wantLocalMp3 =
-        options?.autoDownloadMp3 !== false && shouldAutoDownloadMp3Locally(settings);
-      if (wantLocalMp3) {
-        try {
-          await downloadMp3(sessionId, false, "auto");
-        } catch (e) {
-          console.error("[download mp3 auto]", e);
-        }
-      }
+      await deliverSessionMp3(sessionId, settings, {
+        autoDownloadMp3: options?.autoDownloadMp3,
+        uploadToCloud: options?.uploadToCloud,
+        exportDisplayName: resolvedExportName
+      });
     } catch (e) {
       console.error("[mp3 background]", e);
     }
   })();
+}
+
+/** Upload and download an MP3 that is already saved. Returns immediately. */
+export function deliverSavedMp3InBackground(
+  sessionId: string,
+  options?: { autoDownloadMp3?: boolean; uploadToCloud?: boolean }
+): void {
+  void (async () => {
+    try {
+      const settings = await getSettings();
+      const session = await storage.getSession(sessionId);
+      await deliverSessionMp3(sessionId, settings, {
+        ...options,
+        exportDisplayName: session ? resolveExportNameForSession(session, settings) : undefined
+      });
+    } catch (e) {
+      console.error("[mp3 deliver]", e);
+    }
+  })();
+}
+
+async function deliverSessionMp3(
+  sessionId: string,
+  settings: Awaited<ReturnType<typeof getSettings>>,
+  options: { autoDownloadMp3?: boolean; uploadToCloud?: boolean; exportDisplayName?: string }
+) {
+  try {
+    if (options.uploadToCloud === true) {
+      await uploadSessionMp3ToDrive(sessionId, "auto", {
+        filenameOverride: options.exportDisplayName
+      });
+    } else {
+      await maybeAutoUploadMp3AfterEncode(sessionId, {
+        filenameOverride: options.exportDisplayName,
+        force: false
+      });
+    }
+  } catch (e) {
+    console.error("[google drive auto]", e);
+  }
+  const wantLocalMp3 = options.autoDownloadMp3 !== false && shouldAutoDownloadMp3Locally(settings);
+  if (wantLocalMp3) {
+    try {
+      await downloadMp3(sessionId, false, "auto");
+    } catch (e) {
+      console.error("[download mp3 auto]", e);
+    }
+  }
 }
 
 export async function downloadMp3(
@@ -962,14 +1027,35 @@ export async function splitDecodedAudioToMp3s(
   titles: { upper: string; lower: string },
   onProgress?: (msg: string) => void
 ): Promise<{ upper: Blob; lower: Blob }> {
+  const [upper, lower] = await splitDecodedAudioToMp3Parts(
+    buffer,
+    [splitAtMs],
+    bitrateBps,
+    [titles.upper, titles.lower],
+    onProgress
+  );
+  return { upper: upper!, lower: lower! };
+}
+
+/** Split an already decoded file into equal-time pieces. Does not touch saved recordings. */
+export async function splitDecodedAudioToMp3Parts(
+  buffer: AudioBuffer,
+  cutsMs: number[],
+  bitrateBps: number,
+  titles: string[],
+  onProgress?: (msg: string) => void
+): Promise<Blob[]> {
   const durationMs = buffer.duration * 1000;
-  const splitMs = Math.min(Math.max(0, splitAtMs), durationMs);
+  const cuts = cutsMs.map((cut) => Math.min(Math.max(0, cut), durationMs)).sort((a, b) => a - b);
+  if (titles.length !== cuts.length + 1) {
+    throw new Mp3ConversionError("encode_mp3", "NO_AUDIO", "分段数量不对。");
+  }
+  const bounds = [0, ...cuts, durationMs];
   const targetBitrate = resolveBitrate(bitrateBps);
   const forceMono = shouldExportMono(targetBitrate);
   const outChannels = forceMono || buffer.numberOfChannels < 2 ? 1 : 2;
   const encodeSampleRate = outputSampleRateForMp3(targetBitrate, buffer.sampleRate || 48000);
-  const upper: HalfEncode = { worker: null, started: false, durationMs: 0 };
-  const lower: HalfEncode = { worker: null, started: false, durationMs: 0 };
+  const segments: HalfEncode[] = bounds.slice(0, -1).map(() => ({ worker: null, started: false, durationMs: 0 }));
 
   const ensureWorker = async (half: HalfEncode) => {
     if (!half.worker) half.worker = createMp3WorkerSession();
@@ -993,28 +1079,27 @@ export async function splitDecodedAudioToMp3s(
   };
 
   try {
-    onProgress?.("正在按停顿剪成两半…");
-    await feedRange(upper, 0, splitMs);
-    await feedRange(lower, splitMs, durationMs);
-    if (!upper.started || !lower.started || !upper.worker || !lower.worker) {
-      throw new Mp3ConversionError("encode_mp3", "NO_AUDIO", "分界两边都需要有声音。请改到旁边的停顿。");
+    onProgress?.(`正在分成 ${segments.length} 段…`);
+    for (let part = 0; part < segments.length; part++) {
+      await feedRange(segments[part]!, bounds[part]!, bounds[part + 1]!);
     }
-    const upperEncoded = await finishMp3WorkerSession(upper.worker);
-    upper.worker.worker.terminate();
-    upper.worker = null;
-    const lowerEncoded = await finishMp3WorkerSession(lower.worker);
-    lower.worker.worker.terminate();
-    lower.worker = null;
-    const upperBlob = await finalizeMp3Blob(upperEncoded.blob, { durationMs: upper.durationMs, title: titles.upper });
-    const lowerBlob = await finalizeMp3Blob(lowerEncoded.blob, { durationMs: lower.durationMs, title: titles.lower });
-    if (!looksLikeMp3(upperBlob) || !looksLikeMp3(lowerBlob)) {
-      throw new Mp3ConversionError("validate_mp3", "INVALID_OUTPUT", "剪出来的 MP3 无效");
+    if (segments.some((segment) => !segment.started || !segment.worker)) {
+      throw new Mp3ConversionError("encode_mp3", "NO_AUDIO", "每一段都需要有声音。请把份数减少一点。");
     }
-    onProgress?.("两半都已生成");
-    return { upper: upperBlob, lower: lowerBlob };
+    const blobs: Blob[] = [];
+    for (let part = 0; part < segments.length; part++) {
+      const segment = segments[part]!;
+      const encoded = await finishMp3WorkerSession(segment.worker!);
+      segment.worker!.worker.terminate();
+      segment.worker = null;
+      const blob = await finalizeMp3Blob(encoded.blob, { durationMs: segment.durationMs, title: titles[part]! });
+      if (!looksLikeMp3(blob)) throw new Mp3ConversionError("validate_mp3", "INVALID_OUTPUT", "剪出来的 MP3 无效");
+      blobs.push(blob);
+    }
+    onProgress?.(`${blobs.length} 段都已生成`);
+    return blobs;
   } catch (e) {
-    upper.worker?.worker.terminate();
-    lower.worker?.worker.terminate();
+    for (const segment of segments) segment.worker?.worker.terminate();
     const friendly = userFacingMp3Error(e);
     const err = e instanceof Mp3ConversionError ? e : new Mp3ConversionError("encode_mp3", "UNKNOWN", friendly);
     err.message = friendly;

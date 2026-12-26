@@ -161,6 +161,20 @@ export function splitMp3AtMs(data: Uint8Array, frames: Mp3FrameInfo[], splitMs: 
   return { upper: data.slice(0, cut), lower: data.slice(cut) };
 }
 
+/** Slice one MP3 into the ranges between ascending cut times. */
+export function sliceMp3Parts(data: Uint8Array, frames: Mp3FrameInfo[], cutsMs: number[]): Uint8Array[] {
+  const cuts = [...cutsMs].filter((cut) => cut > 0).sort((a, b) => a - b);
+  const offsets = cuts.map((cut) => frames[mp3CutIndex(frames, cut)]!.offset);
+  const bounds = [0, ...offsets, data.length];
+  const parts: Uint8Array[] = [];
+  for (let i = 1; i < bounds.length; i++) {
+    const start = bounds[i - 1]!;
+    const end = Math.max(start, bounds[i]!);
+    parts.push(data.slice(start, end));
+  }
+  return parts;
+}
+
 /**
  * Open a dropped file. A long or unusual MP3 is read in pieces when the browser
  * cannot decode the whole file at once.

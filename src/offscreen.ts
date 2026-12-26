@@ -1,8 +1,10 @@
 import {
   convertSessionToMp3,
+  deliverSavedMp3InBackground,
   downloadMp3,
   downloadRecoverableWebm,
-  queueMp3GenerationInBackground
+  queueMp3GenerationInBackground,
+  saveLiveMp3
 } from "./export-manager";
 import { clearRecordingHistory, deleteRecordingSession } from "./recording-deletion-service";
 import { recordings } from "./recording-manager";
@@ -92,8 +94,17 @@ chrome.runtime.onMessage.addListener((m: Request | AudioLevelUpdate, sender, rep
 
         const generateMp3 = shouldGenerateMp3AfterStop(settings);
         const autoDownloadMp3 = shouldAutoDownloadMp3AfterStop(settings);
+        const live = recordings.takeLiveMp3(sessionId);
+        const liveSaved = live ? await saveLiveMp3(sessionId, live) : false;
 
-        if (generateMp3) {
+        if (liveSaved) {
+          if (generateMp3) {
+            deliverSavedMp3InBackground(sessionId, {
+              autoDownloadMp3,
+              uploadToCloud: mode === "cloud_only"
+            });
+          }
+        } else if (generateMp3) {
           const sessions = await storage.all<Session>("sessions");
           const session = sessions.find((s) => s.id === sessionId);
           if (session) {
@@ -121,7 +132,8 @@ chrome.runtime.onMessage.addListener((m: Request | AudioLevelUpdate, sender, rep
           data: {
             mode,
             originalDownload: null,
-            mp3Queued: generateMp3,
+            mp3Queued: generateMp3 && !liveSaved,
+            mp3Ready: liveSaved,
             cloudQueued: mode === "cloud_only" || generateMp3
           }
         });

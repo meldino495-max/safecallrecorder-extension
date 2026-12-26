@@ -193,7 +193,7 @@ const files = {
   ${t(48, 72, "立即下载原始录音，并在后台生成MP3（推荐）", { size: 10 })}
   ${t(36, 92, "停止后立即下载原始录音", { size: 11, fill: C.label, weight: 600 })}
   ${rect(572, 98, 22, 14, { fill: C.accent, stroke: "none", rx: 4 })}
-  ${t(36, 118, "MP3生成成功后自动下载", { size: 11, fill: C.label, weight: 600 })}
+  ${t(36, 118, "停止后自动下载 MP3", { size: 11, fill: C.label, weight: 600 })}
   ${rect(572, 124, 22, 14, { fill: C.accent, stroke: "none", rx: 4 })}
   ${t(36, 144, "默认比特率", { size: 11, fill: C.label, weight: 600 })}
   ${rect(430, 138, 174, 28, { fill: "#f8fafc", stroke: C.line, rx: 8 })}

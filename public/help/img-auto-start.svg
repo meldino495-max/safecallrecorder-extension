@@ -6,7 +6,7 @@
   <text x="48" y="72" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="10" font-weight="600" fill="#152033" text-anchor="start">立即下载原始录音，并在后台生成MP3（推荐）</text>
   <text x="36" y="92" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="11" font-weight="600" fill="#334155" text-anchor="start">停止后立即下载原始录音</text>
   <rect x="572" y="98" width="22" height="14" rx="4" fill="#0f766e" stroke="none" stroke-width="1"/>
-  <text x="36" y="118" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="11" font-weight="600" fill="#334155" text-anchor="start">MP3生成成功后自动下载</text>
+  <text x="36" y="118" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="11" font-weight="600" fill="#334155" text-anchor="start">停止后自动下载 MP3</text>
   <rect x="572" y="124" width="22" height="14" rx="4" fill="#0f766e" stroke="none" stroke-width="1"/>
   <text x="36" y="144" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="11" font-weight="600" fill="#334155" text-anchor="start">默认比特率</text>
   <rect x="430" y="138" width="174" height="28" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>

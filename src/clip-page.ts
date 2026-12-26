@@ -1,7 +1,7 @@
 import { BITRATE_PRESETS, DEFAULT_BITRATE, resolveBitrate } from "./bitrate-presets";
 import { cropAudioRange, deleteAudioRange, normalizeAudio, sliceAudioRange, spliceAudio } from "./clip-edit";
 import { loadClipJob, type ClipJobRecord } from "./clip-job";
-import { mp3CutIndex, openDroppedAudio, splitMp3AtMs } from "./clip-mp3-open";
+import { mp3CutIndex, openDroppedAudio, sliceMp3Parts, splitMp3AtMs } from "./clip-mp3-open";
 import { findSpeechPauses, rmsFramesFromChannels, snapCutToPause, type SpeechPause } from "./clip-pauses";
 import {
   CLIP_PART_LIMIT_BYTES,
@@ -10,7 +10,9 @@ import {
   clampSplitMs,
   defaultSplitMs,
   estimateMp3Bytes,
-  planHalfSplit
+  planCustomSplit,
+  planHalfSplit,
+  type SplitPlan
 } from "./clip-split";
 import {
   drawAmplitudeScale,
@@ -28,7 +30,13 @@ import {
 import { getMp3BlobForSession } from "./download/mp3-download-service";
 import { prepareOriginalExport } from "./download/original-download-service";
 import { saveDownloadBlob } from "./download-save";
-import { encodeDecodedAudioToMp3, splitDecodedAudioToMp3s, splitSessionToMp3s } from "./export-manager";
+import {
+  encodeDecodedAudioToMp3,
+  splitDecodedAudioToMp3Parts,
+  splitDecodedAudioToMp3s,
+  splitSessionToMp3Parts,
+  splitSessionToMp3s
+} from "./export-manager";
 import { applyAudioOutput, listAudioOutputs, pickAudioOutput, type AudioOutputChoice } from "./output-device";
 import type { Mp3FrameInfo } from "./mp3-metadata";
 import { StorageManager } from "./storage-manager";
@@ -210,6 +218,7 @@ function refreshEditButtons() {
 
 function refreshStatus() {
   refreshEditButtons();
+  $<HTMLButtonElement>("clipAutoSplit").disabled = busy || !ready || !loaded || durationMs < 2000;
   if (!ready || !loaded) return;
   if (selection && selection.endMs - selection.startMs >= 40) {
     const len = selection.endMs - selection.startMs;
@@ -756,10 +765,18 @@ function bind() {
   $<HTMLButtonElement>("clipCrop").onclick = () => cropSelection();
   $<HTMLButtonElement>("clipUndo").onclick = () => undoEdit();
   $<HTMLButtonElement>("clipSave").onclick = () => void exportEdited();
+  $<HTMLButtonElement>("clipAutoSplit").onclick = () => openClipSplit();
+  $<HTMLButtonElement>("clipSplitCancel").onclick = () => closeClipSplit();
+  $<HTMLButtonElement>("clipSplitGo").onclick = () => void downloadClipSplit();
+  $<HTMLInputElement>("clipSplitCount").addEventListener("input", () => paintClipSplit());
+  $("clipSplit").addEventListener("click", (event) => {
+    if (event.target === $("clipSplit")) closeClipSplit();
+  });
   rateSelect.onchange = () => {
     placeCut(cutMs);
     refreshStatus();
     invalidate();
+    if (!$("clipSplit").hidden) paintClipSplit();
   };
   exportBtn.onclick = () => void exportHalves();
   deviceSelect.onchange = () => {
@@ -896,6 +913,10 @@ function bind() {
     drag = undefined;
   });
   window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !$("clipSplit").hidden) {
+      closeClipSplit();
+      return;
+    }
     const tag = (event.target as HTMLElement | null)?.tagName;
     if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
     if ((event.key === "Delete" || event.key === "Backspace") && loaded?.buffer) {
@@ -953,6 +974,162 @@ function bind() {
     syncTransport();
   });
   new ResizeObserver(() => resize()).observe($("clipStage"));
+}
+
+function clipSplitKnownBytes(): number | undefined {
+  if (loaded?.byteSplit && !loaded.buffer && loaded.mp3) return loaded.mp3.byteLength;
+  return undefined;
+}
+
+function clipSplitPlan(count: number): SplitPlan | null {
+  if (!loaded) return null;
+  const bitrate = resolveBitrate(Number(rateSelect.value) || loaded.bitrate);
+  return planCustomSplit(durationMs, bitrate, { mode: "count", count }, clipSplitKnownBytes());
+}
+
+function paintClipSplit() {
+  const count = Math.round(Number($<HTMLInputElement>("clipSplitCount").value));
+  const plan = clipSplitPlan(count);
+  const go = $<HTMLButtonElement>("clipSplitGo");
+  if (!loaded || !plan) {
+    go.disabled = true;
+    return;
+  }
+  $("clipSplitWhole").textContent = `${loaded.name} · 整段 ${formatClipClock(plan.durationMs)} · 约 ${formatClipMb(plan.wholeBytes)}`;
+  const summary = $("clipSplitSummary");
+  if (plan.parts.length) {
+    const first = plan.parts[0]!;
+    const last = plan.parts[plan.parts.length - 1]!;
+    const firstMs = first.endMs - first.startMs;
+    const lastMs = last.endMs - last.startMs;
+    summary.textContent =
+      Math.abs(firstMs - lastMs) < 2000
+        ? `分成 ${plan.parts.length} 份：每份 ${formatClipClock(firstMs)}，约 ${formatClipMb(first.bytes)}`
+        : `分成 ${plan.parts.length} 份：每份大约 ${formatClipClock(firstMs)}，约 ${formatClipMb(first.bytes)}；最后一份 ${formatClipClock(lastMs)}，约 ${formatClipMb(last.bytes)}`;
+  } else {
+    summary.textContent = "这个份数分不出来。";
+  }
+  const reason = $("clipSplitReason");
+  reason.textContent = plan.ok ? "可以下载。每一段都小于 16MB。" : plan.reason;
+  reason.classList.toggle("ok", plan.ok);
+  const preview = $("clipSplitPreview");
+  preview.replaceChildren();
+  plan.parts.forEach((part, index) => {
+    const li = document.createElement("li");
+    if (!part.fits) li.classList.add("over");
+    for (const text of [
+      `第${index + 1}段`,
+      `${formatClipClock(part.startMs)}–${formatClipClock(part.endMs)}`,
+      formatClipClock(part.endMs - part.startMs),
+      `约 ${formatClipMb(part.bytes)}`
+    ]) {
+      const span = document.createElement("span");
+      span.textContent = text;
+      li.append(span);
+    }
+    preview.append(li);
+  });
+  const list = $("clipSplitList");
+  list.replaceChildren();
+  for (let n = 2; n <= 8; n++) {
+    const choice = planCustomSplit(durationMs, plan.bitrate, { mode: "count", count: n }, clipSplitKnownBytes());
+    const button = document.createElement("button");
+    button.type = "button";
+    if (n === count) button.classList.add("on");
+    if (!choice.ok) button.classList.add("over");
+    const name = document.createElement("span");
+    name.textContent = `${n} 份`;
+    const time = document.createElement("span");
+    const size = document.createElement("span");
+    const head = choice.parts[0];
+    time.textContent = head ? `每份 ${formatClipClock(head.endMs - head.startMs)}` : "分不出";
+    size.textContent = head ? `约 ${formatClipMb(head.bytes)}` : "";
+    button.append(name, time, size);
+    button.onclick = () => {
+      $<HTMLInputElement>("clipSplitCount").value = String(n);
+      paintClipSplit();
+    };
+    list.append(button);
+  }
+  go.disabled = busy || !plan.ok;
+}
+
+function openClipSplit() {
+  if (!loaded || busy || durationMs < 2000) return;
+  const bitrate = resolveBitrate(Number(rateSelect.value) || loaded.bitrate);
+  const known = clipSplitKnownBytes();
+  let count = 2;
+  for (let n = 2; n <= 8; n++) {
+    if (planCustomSplit(durationMs, bitrate, { mode: "count", count: n }, known).ok) {
+      count = n;
+      break;
+    }
+  }
+  $<HTMLInputElement>("clipSplitCount").value = String(count);
+  paintClipSplit();
+  $("clipSplit").hidden = false;
+}
+
+function closeClipSplit() {
+  if (busy) return;
+  $("clipSplit").hidden = true;
+}
+
+async function downloadClipSplit() {
+  if (!loaded || busy) return;
+  const plan = clipSplitPlan(Math.round(Number($<HTMLInputElement>("clipSplitCount").value)));
+  if (!plan?.ok) {
+    setStatus(plan?.reason || "这个份数分不出来。");
+    return;
+  }
+  const base = loaded.name.replace(/\.[^.]+$/, "") || "剪辑";
+  const partNames = plan.parts.map((_, index) => `第${index + 1}段`);
+  const filenames = partNames.map((part) => clipPartFileName(base, part));
+  const go = $<HTMLButtonElement>("clipSplitGo");
+  busy = true;
+  onPause();
+  go.disabled = true;
+  $<HTMLButtonElement>("clipSplitCancel").disabled = true;
+  go.textContent = "正在拆…";
+  try {
+    const blobs = loaded.buffer
+      ? await splitDecodedAudioToMp3Parts(loaded.buffer, plan.cuts, plan.bitrate, filenames, setStatus)
+      : loaded.mp3 && loaded.frames
+        ? sliceMp3Parts(loaded.mp3, loaded.frames, plan.cuts).map((part) => toBlob(part))
+        : loaded.sessionId
+          ? await splitSessionToMp3Parts(loaded.sessionId, plan.cuts, plan.bitrate, filenames, setStatus)
+          : (() => {
+              throw new Error("没有可以拆分的音频。");
+            })();
+    if (blobs.some((blob) => blob.size < 128 || !clipPartFits(blob.size))) {
+      setStatus("剪完后有一段达不到要求，没有保存。请把音质调低，或把份数增加。");
+      return;
+    }
+    for (let i = 0; i < blobs.length; i++) {
+      setStatus(`正在保存${partNames[i]}…`);
+      const saved = await saveDownloadBlob(blobs[i]!, filenames[i]!);
+      if (!saved.ok) {
+        const rest = i + 1 < blobs.length ? "后面的段落还没保存。" : "";
+        setStatus(`${partNames[i]}没有保存。${saved.error.message}${rest}`);
+        return;
+      }
+    }
+    const last = filenames[filenames.length - 1];
+    setStatus(`已下载 ${filenames.length} 个文件，从${filenames[0]}到${last}。`);
+    busy = false;
+    $<HTMLButtonElement>("clipSplitCancel").disabled = false;
+    closeClipSplit();
+  } catch (e) {
+    setStatus(e instanceof Error ? e.message : "拆开失败");
+  } finally {
+    const note = $("clipStatus").textContent || "";
+    busy = false;
+    $<HTMLButtonElement>("clipSplitCancel").disabled = false;
+    go.textContent = "按这个份数下载";
+    refreshStatus();
+    if (note) setStatus(note);
+    if (!$("clipSplit").hidden) paintClipSplit();
+  }
 }
 
 async function exportHalves() {

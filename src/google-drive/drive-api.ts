@@ -74,19 +74,42 @@ function isTrustedGoogleUploadUrl(uploadUrl: string): boolean {
   }
 }
 
-export async function listDriveFolders(parentId?: string): Promise<DriveFolder[]> {
-  const safeParent = sanitizeDriveId(parentId);
-  const q = safeParent
-    ? `'${safeParent}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`
-    : `mimeType='application/vnd.google-apps.folder' and trashed=false and 'root' in parents`;
-  const url = `${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=files(id,name,parents)&pageSize=100&orderBy=folder,name`;
-  const res = await fetchDrive(url, {}, false);
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`无法列出 Google Drive 文件夹：${text || res.statusText}`);
+export async function listDriveFolders(parentId?: string, search = ""): Promise<DriveFolder[]> {
+  const parent = sanitizeDriveId(parentId) || "root";
+  const term = search.trim();
+  if (/^https?:/i.test(term)) {
+    const match = term.match(/^https:\/\/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\/([\w-]+)(?:[/?#]|$)/i);
+    if (!match) throw new Error("请复制 Google Drive 文件夹链接。");
+    return [await writableFolder(match[1]!)];
   }
-  const data = (await res.json()) as { files?: DriveFolder[] };
-  return data.files || [];
+  const escaped = term.replaceAll("\\", "\\\\").replaceAll("'", "\\'");
+  const filter = term ? "name contains '" + escaped + "'" : "'" + parent + "' in parents";
+  const params = new URLSearchParams({
+    q: filter + " and mimeType='application/vnd.google-apps.folder' and trashed=false",
+    fields: "nextPageToken,files(id,name,parents)", pageSize: "100", orderBy: "name",
+    supportsAllDrives: "true", includeItemsFromAllDrives: "true"
+  });
+  const folders: DriveFolder[] = [];
+  while (true) {
+    const res = await fetchDrive(DRIVE_API + "/files?" + params, {}, false);
+    if (!res.ok) throw new Error("无法列出 Google Drive 文件夹：" + (await res.text() || res.statusText));
+    const data = await res.json() as { files?: DriveFolder[]; nextPageToken?: string };
+    folders.push(...(data.files || []));
+    if (!data.nextPageToken) return folders;
+    params.set("pageToken", data.nextPageToken);
+  }
+}
+
+export async function writableFolder(id: string): Promise<DriveFolder> {
+  const safe = sanitizeDriveId(id);
+  if (!safe) throw new Error("缺少文件夹 ID");
+  const res = await fetchDrive(DRIVE_API + "/files/" + safe +
+    "?supportsAllDrives=true&fields=id,name,parents,mimeType,trashed,capabilities(canAddChildren)", {}, false);
+  if (!res.ok) throw new Error("无法访问文件夹（" + res.status + "）。请核对账号、共享权限，或重新连接 Drive 并允许读取文件信息。");
+  const folder = await res.json();
+  if (folder.trashed || folder.mimeType !== "application/vnd.google-apps.folder" || !folder.capabilities?.canAddChildren)
+    throw new Error("请选择未删除且允许添加文件的文件夹。");
+  return folder;
 }
 
 export async function createDriveFolder(name: string, parentId?: string): Promise<DriveFolder> {
@@ -96,7 +119,7 @@ export async function createDriveFolder(name: string, parentId?: string): Promis
   };
   const safeParent = sanitizeDriveId(parentId);
   if (safeParent) body.parents = [safeParent];
-  const res = await fetchDrive(`${DRIVE_API}/files`, {
+  const res = await fetchDrive(`${DRIVE_API}/files?supportsAllDrives=true`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body)
@@ -117,7 +140,7 @@ async function getDriveFolder(id: string): Promise<DriveFolder | undefined> {
     return undefined;
   }
   if (!safe) return undefined;
-  const res = await fetchDrive(`${DRIVE_API}/files/${safe}?fields=id,name,parents`, {}, false);
+  const res = await fetchDrive(`${DRIVE_API}/files/${safe}?supportsAllDrives=true&fields=id,name,parents`, {}, false);
   if (!res.ok) return undefined;
   return (await res.json()) as DriveFolder;
 }
@@ -168,7 +191,7 @@ export async function uploadDriveFile(
 ): Promise<{ id: string; name: string; webViewLink?: string }> {
   const safeFolder = sanitizeDriveId(folderId);
   if (!safeFolder) throw new Error("缺少有效的 Google Drive 文件夹 ID。");
-  const init = await fetchDrive(`${DRIVE_UPLOAD}/files?uploadType=resumable&fields=id,name,webViewLink`, {
+  const init = await fetchDrive(`${DRIVE_UPLOAD}/files?supportsAllDrives=true&uploadType=resumable&fields=id,name,webViewLink`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({

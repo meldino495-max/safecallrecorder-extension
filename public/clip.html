@@ -11,13 +11,14 @@
     <header class="clip-top">
       <div>
         <div id="clipTitle" class="clip-title">正在打开剪辑…</div>
-        <p id="clipHint" class="clip-hint">拖出一段后右键可剪切、复制、粘贴或删除。单击只移动位置，点播放才开始。黄线的位置用来导出上半和下半。左侧可以同时打开多段音频。</p>
+        <p id="clipHint" class="clip-hint">拖出一段后右键可剪切、复制、粘贴或删除。单击只移动位置，点播放才开始。黄线的位置用来导出上半和下半。自动拆分只要选份数，就会显示每份的时间和大小。左侧可以同时打开多段音频。</p>
       </div>
       <div class="clip-top-actions">
         <label>音质
           <select id="clipRate" aria-label="导出音质" disabled></select>
         </label>
         <button type="button" id="clipExport" class="clip-export" disabled>导出上半和下半</button>
+        <button type="button" id="clipAutoSplit" class="clip-text-btn" disabled>自动拆分</button>
         <button type="button" id="clipSave" class="clip-text-btn" disabled>导出整段</button>
       </div>
     </header>
@@ -62,6 +63,23 @@
       </div>
     </div>
     <p id="clipStatus" class="clip-status">正在准备波形…</p>
+  </div>
+  <div id="clipSplit" class="clip-split" hidden>
+    <div class="clip-split-card" role="dialog" aria-modal="true" aria-labelledby="clipSplitTitle">
+      <h3 id="clipSplitTitle">自动拆分</h3>
+      <p id="clipSplitWhole" class="clip-split-whole"></p>
+      <div id="clipSplitList" class="clip-split-list"></div>
+      <label class="clip-split-count">其他份数
+        <input id="clipSplitCount" type="number" min="2" max="24" step="1" value="2" aria-label="份数">
+      </label>
+      <p id="clipSplitSummary" class="clip-split-summary"></p>
+      <ul id="clipSplitPreview" class="clip-split-preview"></ul>
+      <p id="clipSplitReason" class="clip-split-reason"></p>
+      <div class="clip-split-actions">
+        <button type="button" id="clipSplitCancel" class="clip-text-btn">取消</button>
+        <button type="button" id="clipSplitGo" class="clip-split-go">按这个份数下载</button>
+      </div>
+    </div>
   </div>
   <div id="clipMenu" class="clip-menu" hidden>
     <button type="button" data-act="cut">剪切</button>

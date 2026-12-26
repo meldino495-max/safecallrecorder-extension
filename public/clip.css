@@ -174,6 +174,76 @@ select {
   padding: 7px 10px;
   cursor: pointer;
 }
+.clip-split {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.5);
+  padding: 16px;
+}
+.clip-split[hidden] { display: none; }
+.clip-split-card {
+  width: min(520px, 100%);
+  max-height: min(86vh, 720px);
+  overflow: auto;
+  background: #f4f7f4;
+  color: #1d2422;
+  border-radius: 14px;
+  padding: 16px;
+}
+.clip-split-card h3 { margin: 0 0 8px; }
+.clip-split-whole, .clip-split-reason { margin: 6px 0; font-size: 13px; line-height: 1.45; }
+.clip-split-whole { color: #475569; }
+.clip-split-summary { margin: 10px 0 4px; font-size: 16px; font-weight: 700; }
+.clip-split-reason { color: #b91c1c; min-height: 1.2em; }
+.clip-split-reason.ok { color: #0f766e; }
+.clip-split-count { display: flex; align-items: center; gap: 8px; margin: 8px 0; font-weight: 600; }
+.clip-split-count input { width: 76px; color: #1d2422; background: #fff; }
+.clip-split-list { display: grid; gap: 6px; margin: 8px 0; }
+.clip-split-list button {
+  display: grid;
+  grid-template-columns: 4.2em 1fr auto;
+  gap: 8px;
+  align-items: center;
+  text-align: left;
+  border: 1px solid #c5cac4;
+  background: #fff;
+  color: #1d2422;
+  border-radius: 10px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+.clip-split-list button.on { background: #d5ebe3; border-color: #0f766e; }
+.clip-split-list button.over { color: #b91c1c; border-color: #fecaca; }
+.clip-split-preview {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  max-height: 180px;
+  overflow: auto;
+}
+.clip-split-preview li {
+  display: grid;
+  grid-template-columns: 4.2em 1fr auto auto;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px solid #e2e6e2;
+  font-size: 13px;
+}
+.clip-split-preview li.over { color: #b91c1c; }
+.clip-split-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.clip-split-card .clip-text-btn { color: #1d2422; border-color: #c5cac4; }
+.clip-split-go {
+  background: #f0c14a;
+  color: #1c1404;
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
 .clip-status {
   margin: 0;
   padding: 8px 16px 12px;

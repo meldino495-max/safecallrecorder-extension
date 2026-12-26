@@ -49,6 +49,13 @@ await Promise.all([
     target: "chrome116"
   }),
   build({
+    entryPoints: ["src/pcm-tap-worklet.ts"],
+    outfile: join(STAGING, "pcm-tap-worklet.js"),
+    bundle: true,
+    format: "iife",
+    target: "chrome116"
+  }),
+  build({
     entryPoints: ["src/mp3-worker.ts"],
     outfile: join(STAGING, "mp3-worker.js"),
     bundle: true,

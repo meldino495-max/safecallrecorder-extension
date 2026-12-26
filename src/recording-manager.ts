@@ -4,6 +4,7 @@ import { storage } from "./storage-manager";
 import { StreamLevelMonitor, type AudioLevelUpdate } from "./stream-level-monitor";
 import { captureAudioBitsPerSecond, resolveBitrate } from "./bitrate-presets";
 import { clearLiveSession, getSettings, mirrorLiveSession } from "./extension-storage";
+import { LiveMp3Encoder, type LiveMp3Result } from "./live-mp3";
 import { id, type Part, type Session, type SourceMode, type TrackKind } from "./types";
 
 type Active = {
@@ -17,6 +18,8 @@ type Active = {
   wallClockStarted: number;
   /** In-flight IndexedDB chunk writes; stop waits for these. */
   pendingWrites: Set<Promise<void>>;
+  /** Only for a fresh recording; a continued one has older audio this encoder never heard. */
+  liveMp3?: LiveMp3Encoder;
 };
 
 const mime = () => ["audio/webm;codecs=opus", "audio/webm"].find(MediaRecorder.isTypeSupported) || "";
@@ -25,6 +28,7 @@ export type LevelBroadcaster = (update: AudioLevelUpdate) => void;
 
 export class RecordingManager {
   active = new Map<string, Active>();
+  private liveResults = new Map<string, LiveMp3Result>();
   private broadcast: LevelBroadcaster = () => undefined;
   private subscribers = 0;
 
@@ -89,6 +93,7 @@ export class RecordingManager {
       session.historyStatus = "interrupted";
       session.interruptionReason = e instanceof Error ? e.message : String(e);
       await storage.saveSession(session);
+      this.active.get(session.id)?.liveMp3?.dispose();
       streams.forEach((s) => s.getTracks().forEach((t) => t.stop()));
       this.active.delete(session.id);
       throw e;
@@ -146,6 +151,7 @@ export class RecordingManager {
   private async beginCapture(session: Session, deviceId: string, deviceLabel: string, streams: MediaStream[]) {
     const d = await openInput(deviceId);
     streams.push(d);
+    const fresh = !(session.safeDurationMs > 0);
     const active: Active = {
       session,
       recorders: [],
@@ -157,6 +163,17 @@ export class RecordingManager {
       pendingWrites: new Set()
     };
     this.active.set(session.id, active);
+    this.liveResults.delete(session.id);
+    if (fresh) {
+      const live = new LiveMp3Encoder(d, session.bitrate);
+      try {
+        await live.start();
+        active.liveMp3 = live;
+      } catch (e) {
+        live.dispose();
+        console.warn("[RecordingManager] live MP3 unavailable; MP3 will be built after stop", e);
+      }
+    }
     await this.recordTrack(active, "selected_device", d, deviceLabel);
     session.status = "recording";
     session.recordingStatus = "recording";
@@ -263,6 +280,7 @@ export class RecordingManager {
     const a = this.active.get(sessionId);
     if (!a) return;
     a.recorders.forEach((r) => r.state === "recording" && r.pause());
+    a.liveMp3?.pause();
     a.monitors.forEach((m) => m.setPaused(true));
     a.session.status = "paused";
     await storage.saveSession(a.session);
@@ -272,6 +290,7 @@ export class RecordingManager {
     const a = this.active.get(sessionId);
     if (!a) return;
     a.recorders.forEach((r) => r.state === "paused" && r.resume());
+    a.liveMp3?.resume();
     a.monitors.forEach((m) => m.setPaused(false));
     a.session.status = "recording";
     await storage.saveSession(a.session);
@@ -306,6 +325,15 @@ export class RecordingManager {
     if (a.pendingWrites.size) {
       await Promise.allSettled([...a.pendingWrites]);
     }
+    if (a.liveMp3) {
+      if (reason) {
+        a.liveMp3.dispose();
+      } else {
+        const live = await a.liveMp3.finish().catch(() => undefined);
+        if (live) this.liveResults.set(sessionId, live);
+      }
+      a.liveMp3 = undefined;
+    }
     a.streams.forEach((s) => s.getTracks().forEach((t) => t.stop()));
     void a.playbackCtx?.close();
     a.session.endedAt = Date.now();
@@ -328,6 +356,13 @@ export class RecordingManager {
     clearLiveSession(sessionId);
     this.active.delete(sessionId);
     return a.session;
+  }
+
+  /** MP3 encoded during the last recording of this session, handed out once. */
+  takeLiveMp3(sessionId: string): LiveMp3Result | undefined {
+    const live = this.liveResults.get(sessionId);
+    this.liveResults.delete(sessionId);
+    return live;
   }
 
   interrupt(sessionId: string, reason: string) {

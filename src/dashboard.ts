@@ -29,7 +29,7 @@ import {
 } from "./extension-storage";
 import { openHelpPage } from "./help-nav";
 import { downloadOriginalRecording, prepareOriginalExport } from "./download/original-download-service";
-import { clipPartFileName, clipPartFits, formatSplitMinutes, planCustomSplit, type SplitPlan } from "./clip-split";
+import { clipPartFileName, clipPartFits, planCustomSplit, type SplitPlan } from "./clip-split";
 import { splitSessionToMp3Parts } from "./export-manager";
 import {
   buildRecordingName,
@@ -2334,42 +2334,48 @@ function formatSplitMb(bytes: number): string {
   return `约 ${mb < 0.1 ? mb.toFixed(2) : mb.toFixed(1)} MB`;
 }
 
-function ensureSplitBitrateOptions() {
-  const sel = $<HTMLSelectElement>("splitBitrate");
-  if (sel.options.length > 0) return;
-  for (const preset of BITRATE_PRESETS) sel.append(new Option(preset.label, String(preset.bitrate)));
-}
-
-function splitMode(): "count" | "minutes" {
-  return document.querySelector<HTMLInputElement>('input[name="splitMode"]:checked')?.value === "minutes" ? "minutes" : "count";
-}
-
-function syncSplitModeRows() {
-  const minutes = splitMode() === "minutes";
-  $("splitCountRow").classList.toggle("hidden", minutes);
-  $("splitMinutesRow").classList.toggle("hidden", !minutes);
+function splitCountValue(): number {
+  return Math.round(Number($<HTMLInputElement>("splitCount").value));
 }
 
 function currentSplitPlan(): SplitPlan | null {
   if (!splitTarget) return null;
   const durationMs = splitTarget.durationMs || splitTarget.safeDurationMs || 0;
-  const bitrate = resolveBitrate(Number($<HTMLSelectElement>("splitBitrate").value) || chosenExportBitrate(splitTarget));
-  if (splitMode() === "minutes") {
-    return planCustomSplit(durationMs, bitrate, { mode: "minutes", minutes: Number($<HTMLInputElement>("splitMinutes").value) });
-  }
-  return planCustomSplit(durationMs, bitrate, { mode: "count", count: Number($<HTMLInputElement>("splitCount").value) });
+  return planCustomSplit(durationMs, chosenExportBitrate(splitTarget), { mode: "count", count: splitCountValue() });
 }
 
-function fillSplitChips(hostId: string, values: number[], current: number, over: (n: number) => boolean, apply: (n: number) => void) {
-  const host = $(hostId);
+function splitPartClock(plan: SplitPlan): string {
+  const part = plan.parts[0];
+  if (!part) return "";
+  return fmt(part.endMs - part.startMs);
+}
+
+function splitPartSize(plan: SplitPlan): string {
+  const part = plan.parts[0];
+  if (!part) return "";
+  return formatSplitMb(part.bytes);
+}
+
+function paintSplitChoices(durationMs: number, bitrate: number, selected: number) {
+  const host = $("splitCountList");
   host.replaceChildren();
-  for (const n of values) {
+  for (let count = 2; count <= 8; count++) {
+    const plan = planCustomSplit(durationMs, bitrate, { mode: "count", count });
     const button = document.createElement("button");
     button.type = "button";
-    button.textContent = String(n);
-    if (n === current) button.classList.add("on");
-    if (over(n)) button.classList.add("over");
-    button.onclick = () => apply(n);
+    if (count === selected) button.classList.add("on");
+    if (!plan.ok) button.classList.add("over");
+    const name = document.createElement("span");
+    name.textContent = `${count} 份`;
+    const time = document.createElement("span");
+    time.textContent = plan.parts.length ? `每份 ${splitPartClock(plan)}` : "分不出";
+    const size = document.createElement("span");
+    size.textContent = plan.parts.length ? splitPartSize(plan) : "";
+    button.append(name, time, size);
+    button.onclick = () => {
+      $<HTMLInputElement>("splitCount").value = String(count);
+      paintSplitPreview();
+    };
     host.append(button);
   }
 }
@@ -2381,12 +2387,22 @@ function paintSplitPreview() {
     go.disabled = true;
     return;
   }
-  const capMs = Math.min(plan.maxPartMs, plan.durationMs);
-  const capBytes = plan.durationMs > 0 ? plan.wholeBytes * (capMs / plan.durationMs) : 0;
-  $("splitWhole").textContent = `${exportDisplayNameForSession(splitTarget)} · 整段 ${fmt(plan.durationMs)} · ${formatSplitMb(plan.wholeBytes)}`;
-  $("splitLimit").textContent = `这个音质每段最长约 ${formatSplitMinutes(plan.maxPartMs)} 分钟，${formatSplitMb(capBytes)}。`;
+  const preset = getBitratePreset(plan.bitrate);
+  $("splitWhole").textContent = `${exportDisplayNameForSession(splitTarget)} · 整段 ${fmt(plan.durationMs)} · ${formatSplitMb(plan.wholeBytes)} · ${preset.shortTitle}`;
+  const summary = $("splitSummary");
+  if (plan.parts.length) {
+    const last = plan.parts[plan.parts.length - 1]!;
+    const firstMs = plan.parts[0]!.endMs - plan.parts[0]!.startMs;
+    const lastMs = last.endMs - last.startMs;
+    summary.textContent =
+      Math.abs(firstMs - lastMs) < 2000
+        ? `分成 ${plan.parts.length} 份：每份 ${fmt(firstMs)}，${formatSplitMb(plan.parts[0]!.bytes)}`
+        : `分成 ${plan.parts.length} 份：每份大约 ${fmt(firstMs)}，${formatSplitMb(plan.parts[0]!.bytes)}；最后一份 ${fmt(lastMs)}，${formatSplitMb(last.bytes)}`;
+  } else {
+    summary.textContent = "这个份数分不出来。";
+  }
   const reason = $("splitReason");
-  reason.textContent = plan.ok ? `共 ${plan.parts.length} 段，可以下载。每一段都小于 16MB。` : plan.reason;
+  reason.textContent = plan.ok ? "可以下载。每一段都小于 16MB。" : plan.reason;
   reason.classList.toggle("ok", plan.ok);
   const list = $("splitPreview");
   list.replaceChildren();
@@ -2400,18 +2416,7 @@ function paintSplitPreview() {
     }
     list.append(li);
   });
-  const durationMs = plan.durationMs;
-  const bitrate = plan.bitrate;
-  const countNow = Math.round(Number($<HTMLInputElement>("splitCount").value));
-  fillSplitChips("splitCountChips", [2, 3, 4, 5, 6], countNow, (count) => !planCustomSplit(durationMs, bitrate, { mode: "count", count }).ok, (count) => {
-    $<HTMLInputElement>("splitCount").value = String(count);
-    paintSplitPreview();
-  });
-  const minutesNow = Math.round(Number($<HTMLInputElement>("splitMinutes").value));
-  fillSplitChips("splitMinuteChips", [10, 15, 20, 30, 45, 60], minutesNow, (minutes) => !planCustomSplit(durationMs, bitrate, { mode: "minutes", minutes }).ok, (minutes) => {
-    $<HTMLInputElement>("splitMinutes").value = String(minutes);
-    paintSplitPreview();
-  });
+  paintSplitChoices(plan.durationMs, plan.bitrate, splitCountValue());
   go.disabled = splitBusy || !plan.ok;
 }
 
@@ -2429,9 +2434,15 @@ function openSplitDialog(session: Session) {
     return;
   }
   splitTarget = session;
-  ensureSplitBitrateOptions();
-  $<HTMLSelectElement>("splitBitrate").value = String(chosenExportBitrate(session));
-  syncSplitModeRows();
+  const bitrate = chosenExportBitrate(session);
+  let count = 2;
+  for (let n = 2; n <= 8; n++) {
+    if (planCustomSplit(durationMs, bitrate, { mode: "count", count: n }).ok) {
+      count = n;
+      break;
+    }
+  }
+  $<HTMLInputElement>("splitCount").value = String(count);
   paintSplitPreview();
   $("splitModal").classList.remove("hidden");
 }
@@ -2447,17 +2458,6 @@ function bindSplitModal() {
     if (event.key === "Escape" && !modal.classList.contains("hidden")) closeSplitModal();
   });
   $<HTMLInputElement>("splitCount").addEventListener("input", () => paintSplitPreview());
-  $<HTMLInputElement>("splitMinutes").addEventListener("input", () => paintSplitPreview());
-  $<HTMLSelectElement>("splitBitrate").addEventListener("change", () => {
-    if (splitTarget) exportBitrateChoice.set(splitTarget.id, resolveBitrate(Number($<HTMLSelectElement>("splitBitrate").value)));
-    paintSplitPreview();
-  });
-  for (const input of document.querySelectorAll<HTMLInputElement>('input[name="splitMode"]')) {
-    input.addEventListener("change", () => {
-      syncSplitModeRows();
-      paintSplitPreview();
-    });
-  }
   $<HTMLButtonElement>("splitGo").onclick = () => void runSplitFromModal();
 }
 
@@ -2502,7 +2502,7 @@ async function runSplitFromModal() {
   } finally {
     splitBusy = false;
     cancel.disabled = false;
-    button.textContent = "开始下载";
+    button.textContent = "按这个份数下载";
     if (splitTarget) paintSplitPreview();
   }
 }
@@ -2818,7 +2818,7 @@ function renderHistory(sessions: Session[], activeIds: string[], force = false) 
           .then(() => setStatus("已在新标签页打开剪辑。点波形即可从那里播放。", { scroll: false }))
           .catch((e) => setStatus(e instanceof Error ? e.message : "打不开剪辑页。"));
       });
-      add("一键拆分", "outline", () => openSplitDialog(s));
+      add("自动拆分", "outline", () => openSplitDialog(s));
       const exportRow = document.createElement("div");
       exportRow.className = "history-export";
       const label = document.createElement("label");
@@ -3147,6 +3147,7 @@ async function stopRecording() {
       mode?: StopDownloadMode;
       originalDownload?: { ok?: boolean; filename?: string; error?: { message?: string } } | null;
       mp3Queued?: boolean;
+      mp3Ready?: boolean;
     };
     if (elapsedTimer) clearInterval(elapsedTimer);
     removeSessionMeters(id);
@@ -3165,28 +3166,34 @@ async function stopRecording() {
       od = await downloadOriginalRecording(id, { trigger: "auto" });
     }
     if (mode === "mp3_only") {
-      setStatus("已完成（已按设置等待整合 MP3）");
+      setStatus(result?.mp3Ready ? "已完成，MP3 已生成，正在下载。" : "已完成，正在合并 MP3，好了会自动下载。");
     } else if (mode === "cloud_only") {
       setStatus(
-        result?.mp3Queued
-          ? "录音已停止。整合 MP3 正在生成并将上传到 Google 云端。"
-          : "录音已停止。"
+        result?.mp3Ready
+          ? "录音已停止。MP3 已生成，正在上传到 Google 云端。"
+          : result?.mp3Queued
+            ? "录音已停止。整合 MP3 正在生成并将上传到 Google 云端。"
+            : "录音已停止。"
       );
     } else {
       setStatus("录音已经安全保存，正在准备下载……");
       if (od?.ok) {
         setStatus(
-          result?.mp3Queued
-            ? "原始录音下载已开始。MP3正在后台生成，你可以继续使用插件或关闭此页面。"
-            : "原始录音下载已开始。"
+          result?.mp3Ready
+            ? "原始录音下载已开始。MP3 已生成。"
+            : result?.mp3Queued
+              ? "原始录音下载已开始。MP3正在后台生成，你可以继续使用插件或关闭此页面。"
+              : "原始录音下载已开始。"
         );
       } else if (od && od.ok === false) {
         setStatus(od.error?.message || "自动下载未启动，请在历史记录中点击下载原始录音。");
       } else {
         setStatus(
-          result?.mp3Queued
-            ? "录音已停止。MP3将在后台生成。"
-            : "录音已停止，原始录音已安全保存。"
+          result?.mp3Ready
+            ? "录音已停止。MP3 已生成。"
+            : result?.mp3Queued
+              ? "录音已停止。MP3将在后台生成。"
+              : "录音已停止，原始录音已安全保存。"
         );
       }
     }
@@ -3208,16 +3215,16 @@ async function stopRecording() {
 function stopDownloadModeHint(mode: StopDownloadMode): string {
   if (mode === "original_only") {
     return settings.googleDriveEnabled && settings.googleDriveAutoUploadOnStop !== false
-      ? "最快，不进行本机 MP3 转换；若已启用 Google 云端上传，仍会在后台生成 MP3 并上传。"
-      : "最快，不进行 MP3 转换。继续录音后停止仍会保留全部原始分段。";
+      ? "只下载原始录音；录音时已同步生成 MP3，停止后直接上传到 Google 云端。"
+      : "只下载原始录音；录音时已同步生成 MP3，可在历史里直接下载。";
   }
-  if (mode === "mp3_only") return "停止后在后台生成整合 MP3 再下载；若已启用 Google 云端上传，会同步上传。";
+  if (mode === "mp3_only") return "录音时同步生成 MP3，停止后立即下载 MP3，不用等待导出；若已启用 Google 云端上传，会同步上传。继续录音的会话需要重新合并，稍等片刻。";
   if (mode === "cloud_only") {
     return settings.googleDriveEnabled
-      ? "停止后生成整合 MP3 并上传到 Google 云端，不保存到本机（仅 MP3）。"
+      ? "录音时同步生成 MP3，停止后立即上传到 Google 云端，不保存到本机。"
       : "需先在下方启用 Google 云端上传并连接账号。";
   }
-  return "最安全。停止后马上取得原始录音，后台生成整合 MP3 后再自动下载；若已启用 Google 云端上传，会同步上传。";
+  return "最安全。停止后马上下载原始录音，录音时已同步生成的 MP3 也会立即下载；若已启用 Google 云端上传，会同步上传。";
 }
 
 async function refreshDownloadFolderUi() {
@@ -3479,7 +3486,21 @@ function syncGoogleDriveSettingsUi() {
   }
 }
 
+let driveBrowseRequest = 0;
+$("driveSearchForm").onsubmit = (event) => {
+  event.preventDefault();
+  driveFolderBrowseStack = [{ name: "我的云端硬盘" }];
+  const search = $<HTMLInputElement>("driveSearch").value.trim();
+  if (search) driveFolderBrowseStack.push({ name: "搜索结果" });
+  void refreshDriveFolderModal();
+};
+
 async function refreshDriveFolderModal() {
+  const request = ++driveBrowseRequest;
+  const searching = driveFolderBrowseStack.length === 2 && !driveFolderBrowseStack[1]?.id;
+  $<HTMLButtonElement>("driveFolderCreateBtn").disabled = searching;
+  $<HTMLButtonElement>("driveFolderSelectCurrent").disabled = !driveFolderBrowseStack.at(-1)?.id;
+  $("driveAccountHint").textContent = settings.googleDriveAccountEmail || "Google Drive";
   const current = driveFolderBrowseStack[driveFolderBrowseStack.length - 1]!;
   $("driveFolderPath").textContent = driveFolderBrowseStack.map((f) => f.name).join(" / ");
   const list = $("driveFolderList");
@@ -3490,40 +3511,31 @@ async function refreshDriveFolderModal() {
   list.append(loading);
   try {
     const data = (await ask(MessageType.GoogleDriveListFolders, {
-      parentId: current.id
+      parentId: current.id, search: searching ? $<HTMLInputElement>("driveSearch").value.trim() : ""
     })) as { folders?: Array<{ id: string; name: string }>; email?: string };
+    if (request !== driveBrowseRequest) return;
+    if (data.email) $("driveAccountHint").textContent = data.email;
     applyGoogleDriveEmail(data.email);
     list.replaceChildren();
     for (const folder of data.folders || []) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "drive-folder-item";
-      btn.textContent = `📁 ${folder.name}`;
+      btn.textContent = `📁 ${folder.name}` + (searching ? " · ID 尾号 " + folder.id.slice(-6) : "");
       btn.onclick = () => {
         driveFolderBrowseStack.push({ id: folder.id, name: folder.name });
         void refreshDriveFolderModal();
-      };
-      btn.ondblclick = async () => {
-        const folderPath = driveFolderBrowseStack
-          .map((frame) => frame.name)
-          .concat(folder.name)
-          .join(" / ");
-        settings.googleDriveFolderId = folder.id;
-        settings.googleDriveFolderName = folderPath;
-        await persistDownloadSettings();
-        syncGoogleDriveSettingsUi();
-        $("driveFolderModal").classList.add("hidden");
-        setStatus(`已选择 Google Drive 文件夹：${folderPath}`);
       };
       list.append(btn);
     }
     if (!list.childElementCount) {
       const empty = document.createElement("p");
       empty.className = "hint";
-      empty.textContent = "此目录下没有子文件夹。可新建文件夹，或双击上一级中的文件夹进入。";
+      empty.textContent = searching ? "未找到。请核对账号或粘贴文件夹链接，必要时重新连接 Drive 并允许读取文件信息。" : "此处没有可见的子文件夹。可选择当前文件夹或新建子文件夹。";
       list.append(empty);
     }
   } catch (e) {
+    if (request !== driveBrowseRequest) return;
     list.replaceChildren();
     const err = document.createElement("p");
     err.className = "hint";
@@ -4470,6 +4482,7 @@ $("googleDriveUseDefaultFolder").onclick = async () => {
   }
 };
 $("googleDrivePickFolder").onclick = async () => {
+  $<HTMLInputElement>("driveSearch").value = "";
   driveFolderBrowseStack = [{ name: "我的云端硬盘" }];
   $("driveFolderModal").classList.remove("hidden");
   await refreshDriveFolderModal();
@@ -4485,13 +4498,18 @@ $("driveFolderSelectCurrent").onclick = async () => {
     setStatus("请进入某个文件夹后再选择，或使用「创建并选择」。");
     return;
   }
-  const folderPath = driveFolderBrowseStack.map((frame) => frame.name).join(" / ");
-  settings.googleDriveFolderId = current.id;
-  settings.googleDriveFolderName = folderPath;
-  await persistDownloadSettings();
-  syncGoogleDriveSettingsUi();
-  $("driveFolderModal").classList.add("hidden");
-  setStatus(`已选择 Google Drive 文件夹：${folderPath}`);
+  const fromSearch = driveFolderBrowseStack.length > 1 && !driveFolderBrowseStack[1]?.id;
+  const folderPath = driveFolderBrowseStack.slice(fromSearch ? 2 : 0).map(f => f.name).join(" / ");
+  try {
+    await ask(MessageType.GoogleDriveSetFolder, { folderId: current.id, folderName: folderPath });
+    settings.googleDriveFolderId = current.id;
+    settings.googleDriveFolderName = folderPath;
+    syncGoogleDriveSettingsUi();
+    $("driveFolderModal").classList.add("hidden");
+    setStatus(`已选择 Google Drive 文件夹：${folderPath}`);
+  } catch (e) {
+    $("driveFolderPath").textContent = e instanceof Error ? e.message : String(e);
+  }
 };
 $("driveFolderCreateBtn").onclick = async () => {
   const name = $<HTMLInputElement>("driveFolderNewName").value.trim() || "SafeCallRecorder";
@@ -4502,6 +4520,7 @@ $("driveFolderCreateBtn").onclick = async () => {
       parentId: parent?.id
     })) as { id: string; name: string };
     const folderPath = driveFolderBrowseStack
+      .slice(driveFolderBrowseStack.length > 1 && !driveFolderBrowseStack[1]?.id ? 2 : 0)
       .map((frame) => frame.name)
       .concat(folder.name)
       .join(" / ");
